@@ -22,7 +22,7 @@ SOFTWARE.
 
 ---
 
-This license covers this repository's own work. It does not cover Face Raiders,
-which is © Nintendo and is not included. Zakuro, which the patch in
-zakuro-patch/ changes, is MIT licensed by fearkov (see
-zakuro-patch/LICENSE-zakuro.txt).
+This license covers this repository's own work. It does not cover the game, which is
+© Nintendo and is not included. zakuro/ is a changed copy of Zakuro, MIT licensed by
+fearkov (see zakuro/LICENSE). ps5/maker/native/ and the built app and PC tool are
+GPL-3.0-or-later (see LICENSE-GPL-3.0.txt and the README).

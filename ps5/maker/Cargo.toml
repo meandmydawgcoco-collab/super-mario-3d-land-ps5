@@ -1,0 +1,21 @@
+[package]
+name = "ps5-game-file"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[[bin]]
+name = "Make-PS5-game-file"
+path = "src/main.rs"
+
+[dependencies]
+recomp3ds = { git = "https://github.com/fearkov/3dsrecomp", rev = "730fbac3b104a904d1a3d2faab8b3c903fad7a09" }
+rfd = "0.15"
+sha2 = "0.10"
+zakuro-fs = { path = "../../zakuro/crates/zakuro-fs" }
+
+[profile.release]
+strip = true
+debug = 0
+
+[workspace]

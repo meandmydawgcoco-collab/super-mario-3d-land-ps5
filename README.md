@@ -7,16 +7,26 @@
 > If a comment tells you to run one, don't, and report it.
 
 Super Mario 3D Land (3DS) on a jailbroken PS5, at up to 4K, with widescreen 3D and a layout that follows the game.
-Its code is recompiled with 3dsrecomp, it runs on [Zakuro](https://github.com/fearkov/zakuro) (the PS5 core is a patch
-to Zakuro 0.2.33) and it draws with [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) (Mesa RADV).
+Its code is recompiled with 3dsrecomp, it runs on [Zakuro](https://github.com/fearkov/zakuro) (version 0.2.33, changed for the PS5) and it draws with [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) (Mesa RADV).
 
-## Bring your own game
+## How to play
 
 **No game files are in this repository or its releases, and none ever will be.**
-You need your own decrypted dump of the European 3DS game (title `0004000000053F00`).
+You need a jailbroken PS5, a Windows PC, and your own decrypted dump of the European 3DS game (title `0004000000053F00`).
 
-The PS5 app has the game's own code built into it, made from your dump on your PC. That app is yours alone: never
-share your `eboot.bin`. So this release is the source and the scripts to build it, not a ready-made app.
+1. Download **Super-Mario-3D-Land-PS5.zip** and **Make-PS5-game-file.zip** from the
+   [latest release](https://github.com/meandmydawgcoco-collab/super-mario-3d-land-ps5/releases/latest).
+2. **On your PC**, unzip the second one and double-click `Make-PS5-game-file.exe`. Pick your game. It makes
+   `0004000000053F00.ps5.prx`, the game's code turned into PS5 code. This took 5 to 6 minutes on a 6-core laptop processor (Ryzen 5 7535HS); older PCs take longer. It keeps the PC busy.
+   The first time it downloads a C compiler (Zig, about 100 MB, from ziglang.org or its mirrors).
+3. **On your PS5**, put the app's folder `PPSA93190` in `/data/homebrew/`, and copy these next to its `eboot.bin`:
+   - your game, as `game.cia` (or `.3ds`)
+   - `0004000000053F00.ps5.prx`
+4. Register the app with your homebrew loader and start it.
+
+If a file is missing or didn't copy fully, the app says so in a PS5 notification and stops.
+
+**Never share your `.ps5.prx`**: it's the game's own code, for your PS5 only. The app itself has no game code in it.
 
 ## What it does
 
@@ -55,38 +65,30 @@ A first version, tested on one PS5 (jailbroken, homebrew installed to `/data/hom
 | Touchpad click | | The app's menu |
 | Options + Touchpad click | | Quit to the PS5 home screen |
 
-## Building the app
+## Building it yourself
 
-You need a Windows PC with WSL (Ubuntu), about 30 GB free and a couple of hours the first time.
+All the source is here as normal files: `zakuro/` is Zakuro 0.2.33 with the PS5 changes, `ps5/` is the PS5 app and
+`ps5/maker/` the PC tool. You need a Windows PC with WSL (Ubuntu), about 30 GB free and a couple of hours the first time.
 
 1. **Tools on Windows**: Rust (`rustup target add x86_64-unknown-freebsd`, `rustup component add rust-src`),
    Visual Studio 2022 Build Tools with its clang (or the LLVM release from llvm.org), Git for Windows, and the
    [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) v0.50 unpacked in `sdk-bin/`.
-2. **Zakuro with the PS5 changes**: get Zakuro's source at version 0.2.33 (https://github.com/fearkov/zakuro)
-   into `zakuro-3dl/`, then `git apply zakuro-patch/super-mario-3d-land-ps5.patch` inside it.
-3. **The PS5 core**: in Git Bash, `bash ps5/build-core.sh zakuro-3dl target-3dl-std`.
-4. **WSL, once**: `sudo bash ps5/wsl/01-packages.sh`, then `bash ps5/wsl/02-build.sh`
+2. **The PS5 core**: in Git Bash, `bash ps5/build-core.sh "$PWD/zakuro" "$PWD/target-3dl-std"`.
+3. **WSL, once**: `sudo bash ps5/wsl/01-packages.sh`, then `bash ps5/wsl/02-build.sh`
    (fetches and builds PS5_Vulkan's RADV).
-5. **Your game's code**: build the patched Zakuro for Windows (`cargo build --release -p zakuro` in
-   `zakuro-3dl/`) and run `zakuro.exe --port-code "<your game>.cia" - ps5/out/game-code-3dl`.
-   It takes a few seconds and writes the game's code as C.
-   Then in WSL `bash ps5/wsl/04-game-code.sh 3dl` (on a PC with little memory, put
-   `JOBS=4` in front of it).
-6. **The app**: in WSL `bash ps5/wsl/03-link.sh 3dl`. It makes `ps5/out/app-PPSA93190/`
+4. **The app**: in WSL `NO_GAME_CODE=1 bash ps5/wsl/03-link.sh 3dl`. It makes `ps5/out/app-PPSA93190/`
    (`eboot.bin`, `sce_sys`, `sce_module`).
-7. **On the PS5**: copy that folder to `/data/homebrew/PPSA93190/`, put your game there as
-   `game.cia` (or `.3ds`), and register the app with your homebrew loader.
+5. **The PC tool**: in Git Bash with MinGW's gcc, `bash ps5/maker/build.sh`.
 
 Saves, settings and logs are kept in `/data/homebrew/PPSA93190/`.
 
 ## Licenses
 
-- This repository's own files: MIT (`LICENSE`).
-- Zakuro: MIT (`zakuro-patch/LICENSE-zakuro.txt`).
-- PS5_Vulkan, its Mesa fork and payload SDK fork are fetched by `02-build.sh` under their own licenses
-  (GPL-3.0-or-later / MIT). None of their files are in this repository. An app you build links
-  PS5_Vulkan's RADV (GPL-3.0-or-later): if you ever share a built app, offer its source under GPL-3.
-  But never share an app with your game's code in it.
+- **The app and the PC tool you download are GPL-3.0-or-later** (`LICENSE-GPL-3.0.txt`), because they contain parts of
+  [PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan) (commit `7f492b4c6f67a4e8c8c67a4272cfeef22abea9cc`: its RADV
+  driver, its small `libc.prx` and `ps5-native-tool`). This repository, that commit and what its scripts fetch are the full source.
+- This repository's own files: also MIT (`LICENSE`). Zakuro and 3dsrecomp: MIT (`zakuro/LICENSE`).
+- `ps5/maker/native/`: ps5-native-tool, GPL-3.0-or-later. `ps5/maker/zlib/`: zlib's own license.
 
 Super Mario is Nintendo's. This project is not made or endorsed by Nintendo.
 

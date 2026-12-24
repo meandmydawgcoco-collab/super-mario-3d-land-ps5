@@ -42,7 +42,7 @@ llvm-objcopy --redefine-sym stat=zakuro_stat12_stat --redefine-sym lstat=zakuro_
 core=$work/core.a
 # the game's own code when the player compiled it (04-game-code.sh), else empty tables: it runs in the interpreter
 game_code=$win/ps5/out/game-code-$game/code/librecomp.a
-if [ -f "$game_code" ]; then echo "linking in the game's code"; else
+if [ -z "${NO_GAME_CODE:-}" ] && [ -f "$game_code" ]; then echo "linking in the game's code"; else
     cc -std=c11 -O2 -fPIC -c $win/ps5/src/no-game-code.c -o "$work/obj/no-game-code.o"; game_code=$work/obj/no-game-code.o; fi
 source "$root/tools/radv-link.sh"
 radv_link_recipe "$root" "$sdk_root" "$archive"

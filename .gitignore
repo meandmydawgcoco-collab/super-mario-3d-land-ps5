@@ -1,13 +1,11 @@
-# built files: the app holds your game's code, never commit it
+target*/
 ps5/out/
 ps5/wsl/*.log
-target*/
-zakuro-3dl/
 sdk-bin/
-*.bin
-*.elf
-*.a
-*.so
+obj/
+*.exe
+*.prx
 *.cia
 *.3ds
 *.cci
+*.cxi

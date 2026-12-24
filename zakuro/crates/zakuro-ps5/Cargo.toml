@@ -1,0 +1,17 @@
+[package]
+name = "zakuro-ps5"
+version.workspace = true
+edition.workspace = true
+description = "the PS5 app's Rust half for Super Mario 3D Land: Zakuro's core w/ a smart layout, a controller menu and modern controls"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+zakuro-core = { workspace = true, features = ["ps5-extras"] }
+log.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+zakuro-fs.workspace = true
+zakuro-common.workspace = true
+zakuro-gpu.workspace = true
+egui = { version = "0.36", default-features = false, features = ["default_fonts"] }

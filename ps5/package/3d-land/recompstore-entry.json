@@ -1,0 +1,36 @@
+{
+  "id": "PPSA93190",
+  "name": "Super Mario 3D Land",
+  "kind": "community",
+  "author": "meandmydawgcoco-collab",
+  "version": "0.2.0",
+  "blurb": "Bring your own game. Built on Zakuro.",
+  "needs": "Your own decrypted copy of the European 3DS game, and a Windows PC to make its PS5 file once with Make-PS5-game-file.exe.",
+  "source": {
+    "type": "github",
+    "repo": "meandmydawgcoco-collab/super-mario-3d-land-ps5",
+    "asset": "Super-Mario-3D-Land-PS5.zip",
+    "inside": "PPSA93190"
+  },
+  "setup": {
+    "dataDir": ".",
+    "slots": [
+      {
+        "key": "game",
+        "label": "Your own decrypted dump of the European game (.3ds, .cci or .cia), title 0004000000053F00.",
+        "kind": "file",
+        "to": ".",
+        "ext": ".3ds .cci .cia",
+        "name": "game.cia"
+      },
+      {
+        "key": "ps5file",
+        "label": "The game's PS5 file, 0004000000053F00.ps5.prx. You make it from your own game on a Windows PC with Make-PS5-game-file.exe, from the same release.",
+        "kind": "file",
+        "to": ".",
+        "ext": ".prx",
+        "name": "0004000000053F00.ps5.prx"
+      }
+    ]
+  }
+}

@@ -7,7 +7,7 @@
  * files, never shipped with the app:
  *   game.3ds / .cci / .cia     their decrypted game
  *   update.cia                 its update, when they have it
- *   <program id>.ps5.so        the game's PS5 file, made on their PC from their own game */
+ *   <program id>.ps5.prx       the game's PS5 file, made on their PC from their own game */
 #include <dirent.h>
 #include <errno.h>
 #include <pthread.h>
@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include "game_module.h"
 
 
 #ifndef ZAKURO_PS5_TITLE_ID
@@ -154,14 +155,24 @@ struct zakuro_dirent12 *zakuro_dirent12_readdir(DIR *folder)
 extern const uint32_t recomp_abi, recomp_generation, recomp_entry_count, recomp_module_count;
 extern const unsigned char recomp_entries[], recomp_modules[], recomp_origins[];
 
+static struct game_code from_file;
 int zakuro_ps5_game_code(uint32_t *abi, const void **entries, uint32_t *count, const void **modules,
                          uint32_t *module_count, uint32_t *generation, const void **origins)
 {
+    if (from_file.magic == GAME_CODE_GIVEN) {
+        *abi = from_file.abi; *entries = from_file.entries; *count = from_file.entry_count;
+        *modules = from_file.modules; *module_count = from_file.module_count;
+        *generation = from_file.generation; *origins = from_file.origins;
+        return *abi != 0;
+    }
     *abi = recomp_abi; *entries = recomp_entries; *count = recomp_entry_count;
     *modules = recomp_modules; *module_count = recomp_module_count;
     *generation = recomp_generation; *origins = recomp_origins;
     return recomp_abi != 0;
 }
+
+/* which game the separate code file is from; 0 when the code is built in */
+uint64_t zakuro_ps5_game_code_id(void) { return from_file.magic == GAME_CODE_GIVEN ? from_file.program_id : 0; }
 
 /* ---- the log, beside the game ---- */
 
@@ -443,12 +454,59 @@ static void find_files(char *game, char *update, char *code, size_t size)
     struct dirent *entry;
     while ((entry = readdir(folder)) != NULL) {
         const char *name = entry->d_name;
-        char *to = ends_with(name, ".ps5.so") ? code
+        char *to = ends_with(name, ".ps5.prx") ? code
                  : strcasecmp(name, "update.cia") == 0 ? update
                  : (ends_with(name, ".3ds") || ends_with(name, ".cci") || ends_with(name, ".cia")) ? game : NULL;
         if (to && !to[0]) snprintf(to, size, APP "/%s", name);
     }
     closedir(folder);
+}
+
+/* a message the player sees, in the PS5's own notifications, and in the log */
+int sceKernelSendNotificationRequest(int device, void *request, size_t size, int blocking);
+static void tell(const char *message)
+{
+    static struct { char unused[45], message[3075]; } request;
+    snprintf(request.message, sizeof request.message, "%s", message);
+    sceKernelSendNotificationRequest(0, &request, sizeof request, 0);
+    zakuro_ps5_log(message);
+}
+
+/* did the game's code file arrive whole? the PC tool ends it with a mark, its length and a checksum. a library cut
+ * short or damaged on its way could take the console down, so the PS5's loader never gets to see one */
+static int whole(const char *path)
+{
+    FILE *file = fopen(path, "rb");
+    if (!file) return 0;
+    uint64_t end[3] = {0}, hash = 0xCBF29CE484222325ULL, left;
+    int good = fseeko(file, -(off_t)sizeof end, SEEK_END) == 0 && fread(end, sizeof end, 1, file) == 1
+               && end[0] == GAME_FILE_END && (uint64_t)ftello(file) == end[1] + sizeof end && end[1] % 8 == 0;
+    static uint64_t words[1 << 17];
+    rewind(file);
+    for (left = good ? end[1] : 0; left;) {
+        size_t n = left < sizeof words ? left : sizeof words;
+        if (fread(words, 1, n, file) != n) { good = 0; break; }
+        for (size_t i = 0; i < n / 8; ++i) { hash = (hash ^ words[i]) * 0x100000001B3ULL; hash ^= hash >> 32; }
+        left -= n;
+    }
+    fclose(file);
+    return good && hash == end[2];
+}
+
+int sceKernelLoadStartModule(const char *path, size_t size, const void *argument, uint32_t flags, void *option, int *result);
+
+/* the game's code in its own file (05-game-module.sh): loaded as a library, which fills in from_file */
+static int load_game_code(const char *path)
+{
+    char line[200];
+    int result = 0;
+    from_file.magic = GAME_CODE_MAGIC;
+    zakuro_ps5_log("loading the game's code from its own file");
+    int module = sceKernelLoadStartModule(path, sizeof from_file, &from_file, 0, NULL, &result);
+    snprintf(line, sizeof line, "the game's code file: module %#x, start %#x, %s, %u functions", (unsigned)module,
+             (unsigned)result, from_file.magic == GAME_CODE_GIVEN ? "filled in" : "NOT filled in", from_file.entry_count);
+    zakuro_ps5_log(line);
+    return from_file.magic == GAME_CODE_GIVEN;
 }
 
 int main(void)
@@ -466,8 +524,14 @@ int main(void)
     setenv("ZAKURO_PS5_STEP", number, 1);
     char game[1024], update[1024], code[1024];
     find_files(game, update, code, sizeof game);
-    if (!game[0]) { zakuro_ps5_log("No game in the app folder: put your .3ds, .cci or .cia there."); return 1; }
-    if (!code[0]) zakuro_ps5_log("No PS5 file (.ps5.so) in the app folder: the game will run far too slowly.");
+    if (!game[0]) { zakuro_ps5_log("no game"); tell("No game found. Put your own decrypted 3DS game (.cia, .3ds or .cci) in this app's folder."); return 1; }
+    if (recomp_abi) zakuro_ps5_log("the game's code is built into the app");
+    else {
+        if (!code[0]) { tell("The PS5 game file (.ps5.prx) is missing. Make it on your PC with Make-PS5-game-file.exe, then copy it to this app's folder."); return 1; }
+        if (!whole(code)) { tell("The PS5 game file (.ps5.prx) is damaged or didn't copy fully. Copy it again, or make a new one on your PC."); return 1; }
+        if (!load_game_code(code)) { tell("The PS5 couldn't use the PS5 game file (.ps5.prx). Make a new one with this version's Make-PS5-game-file.exe."); return 1; }
+        code[0] = 0;
+    }
     const char *data = APP "/zakuro-data";
     if (mkdir(data, 0777) != 0 && errno != EEXIST) {
         char why[160];
