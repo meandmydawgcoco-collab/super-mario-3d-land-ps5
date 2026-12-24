@@ -1,0 +1,4 @@
+# the Zakuro patch must keep its line endings or it will not apply
+*.patch -text
+# these run in WSL
+*.sh text eol=lf

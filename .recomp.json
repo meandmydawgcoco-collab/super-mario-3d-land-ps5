@@ -1,0 +1,29 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Super Mario 3D Land",
+  "system": "3DS",
+  "type": "recomp",
+  "status": "in-progress",
+  "project": "Super Mario 3D Land for PS5",
+  "targets": [
+    "PS5"
+  ],
+  "toolchain": [
+    "3dsrecomp",
+    "Zakuro"
+  ],
+  "approach": "The game's code recompiled with 3dsrecomp, run on Zakuro built for a jailbroken PS5",
+  "original": {
+    "region": "Europe",
+    "serial": "0004000000053F00"
+  },
+  "help": [
+    "Playtesting and bug reports"
+  ],
+  "maintainers": [
+    {
+      "name": "meandmydawgcoco-collab",
+      "link": "https://github.com/meandmydawgcoco-collab"
+    }
+  ]
+}
