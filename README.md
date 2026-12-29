@@ -77,7 +77,7 @@ With **Real Odyssey** Mario also takes hits like in Odyssey (thrown back, withou
 `MarioHeadTexture.szs`, `CapManHeroEyes.szs`, `PlayerAnimation.szs`, `Shine.szs` (moons), `LifeMaxUpItem.szs` (Life-Up Hearts),
 `MarioColorLuigiCap.szs` and `MarioColorLuigiHeadTexture.szs` (Luigi's Cappy). None of its files are in this repository or its releases.
 
-Not included: capturing enemies, picking things up, 8-bit pipes and two-player Cappy. Controller vibration is there as a test and off by default: the PS5 accepts it, but nobody has held the controller yet.
+Not included: capturing enemies, picking things up, 8-bit pipes and two-player Cappy. Controller vibration is there as a test and off by default. It isn't proven safe yet: an older test build with vibration, light bar and trigger effects once made a whole PS5 crash. Leave it off unless you want to help test, and save first.
 
 ## Status
 
