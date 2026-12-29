@@ -321,6 +321,7 @@ pub const EXTRAS: [&str; 5] = ["Cappy", "Quicker pipes", "Odyssey sounds", "Capp
 /// the choices on the Odyssey tab
 pub const MOVES: [&str; 3] = ["Off", "Simple", "Real Odyssey (your files)"];
 pub const CAMERAS: [&str; 3] = ["The game's own", "Free", "Behind Mario"];
+pub const BOSS_CAMERAS: [&str; 3] = ["Same as everywhere", "From above", "The game's own"];
 
 /// one line of a tab: what it is, its value when it has one (d-pad left and right change it), and a note shown when it's picked
 #[derive(Debug, Clone, Default)]

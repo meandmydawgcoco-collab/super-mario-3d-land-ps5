@@ -15,6 +15,7 @@ pub mod microphone;
 pub mod mods;
 pub mod cappy;
 pub mod freecam;
+mod hits;
 mod walls;
 mod clip;
 mod ledge;

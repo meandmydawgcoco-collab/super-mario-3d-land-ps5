@@ -618,6 +618,8 @@ pub struct Settings {
     pub vibration: bool,
     /// a camera on the right stick there: 0 the game's own, 1 free, 2 behind Mario
     pub free_camera: u8,
+    /// and in the bosses' rooms: 0 the same, 1 from above, 2 the game's own
+    pub boss_camera: u8,
     /// the name the player goes by in rooms, the console's own too
     pub nickname: String,
     /// the number that tells this console apart over local wireless, made once
@@ -679,6 +681,7 @@ impl Default for Settings {
             swap_shoulders: false,
             vibration: false,
             free_camera: 0,
+            boss_camera: 0,
             nickname: String::new(),
             console_id: 0,
             room_address: String::new(),

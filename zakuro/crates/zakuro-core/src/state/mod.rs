@@ -90,7 +90,7 @@ fn images(system: &System) -> Images {
 impl System {
     /// the console as it is between frames, as a save state
     pub fn save_state(&mut self) -> Result<Vec<u8>, String> {
-        crate::odyssey::settle(self);
+        crate::odyssey::whole(self);
         self.saved_state()
     }
 

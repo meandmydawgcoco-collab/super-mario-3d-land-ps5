@@ -109,6 +109,12 @@ fn main() {
         }
     }
     // ZAKURO_FREECAM=1 frees its camera, 2 keeps it behind Mario
+    // ZAKURO_BOSS=1 from above in a boss's room, 2 the game's own there
+    system.freecam.boss = match std::env::var("ZAKURO_BOSS").as_deref() {
+        Ok("1") => zakuro_core::freecam::Boss::Above,
+        Ok("2") => zakuro_core::freecam::Boss::Own,
+        _ => zakuro_core::freecam::Boss::Same,
+    };
     system.freecam.mode = match std::env::var("ZAKURO_FREECAM").as_deref() {
         Ok("1") => zakuro_core::freecam::Mode::Free,
         Ok("2") => zakuro_core::freecam::Mode::Behind,

@@ -106,6 +106,10 @@ impl Smo {
         let steps = frames.round() as usize;
         let mut turns: Vec<Vec<[f32; 3]>> = vec![Vec::new(); onto.len()];
         let mut places: Vec<Place> = Vec::new();
+        let mut sizes: Vec<Vec<Place>> = vec![Vec::new(); onto.len()];
+        // where neck and shoulders are on the back, they move on it: more than 3D Land's own do
+        let hung: Vec<bool> = onto.iter().map(|joint| ["Head", "ArmL1", "ArmR1"].contains(&joint.name.as_str())).collect();
+        let mut hangs: Vec<Vec<Place>> = vec![Vec::new(); onto.len()];
         for step in 0..=steps {
             let mut time = step as f32 / steps as f32 * long * rounds;
             if rounds != 1.0 && time > 0.0 {
@@ -125,6 +129,10 @@ impl Smo {
                 Some(track) => track.at(b, time, &self.joints[i]),
                 None => (self.joints[i].turn, self.joints[i].place),
             });
+            for (i, joint) in onto.iter().enumerate() {
+                let from = source(if joint.name == "Spine" { "Spine2" } else { &joint.name });
+                sizes[i].push(from.and_then(|from| moved[from].as_ref()).map_or([1.0; 3], |track| track.size(b, time)));
+            }
             let mut now: Vec<Turn> = Vec::with_capacity(onto.len());
             let mut spots: Vec<Place> = Vec::with_capacity(onto.len());
             for (i, joint) in onto.iter().enumerate() {
@@ -147,7 +155,15 @@ impl Smo {
                     std::array::from_fn(|k| onto_rest[i].1[k] + pose[root].1[k] - rest[root].1[k])
                 } else {
                     joint.parent.map_or(joint.place, |parent| {
-                        let by = apply(&now[parent], joint.place);
+                        let mut place = joint.place;
+                        if let (true, Some(from)) = (hung[i], of[i]) {
+                            let on = |pose: &[(Turn, Place)], back: &Turn| apply(&turned(back), std::array::from_fn(|k| pose[from].1[k] - pose[root].1[k]));
+                            let (is, was) = (on(&pose, &now[parent]), on(&rest, &onto_rest[parent].0));
+                            let off: Place = std::array::from_fn(|k| is[k] - was[k]);
+                            hangs[i].push(off);
+                            place = std::array::from_fn(|k| place[k] + off[k]);
+                        }
+                        let by = apply(&now[parent], place);
                         std::array::from_fn(|k| spots[parent][k] + by[k])
                     })
                 };
@@ -188,10 +204,14 @@ impl Smo {
                 turns[i].push(angles(&own, last));
             }
         }
+        // the long ones, asleep and so on, move slowly: fewer keys do
+        let near = if frames > 150.0 { 4.0 } else { 1.0 };
         let bones = onto.iter().enumerate().filter(|(i, _)| of[*i].is_some()).map(|(i, joint)| Bone {
             name: joint.name.clone(),
-            turn: [0, 1, 2].map(|k| keys(&turns[i].iter().map(|turn| turn[k]).collect::<Vec<_>>(), 0.004, looped)),
-            place: (joint.name == "JointRoot").then(|| [0, 1, 2].map(|k| keys(&places.iter().map(|place| place[k]).collect::<Vec<_>>(), 0.05, looped))),
+            turn: [0, 1, 2].map(|k| keys(&turns[i].iter().map(|turn| turn[k]).collect::<Vec<_>>(), 0.004 * near, looped)),
+            place: (joint.name == "JointRoot").then(|| [0, 1, 2].map(|k| keys(&places.iter().map(|place| place[k]).collect::<Vec<_>>(), 0.05 * near, looped))),
+            moved: hung[i].then(|| [0, 1, 2].map(|k| keys(&hangs[i].iter().map(|place| place[k]).collect::<Vec<_>>(), 0.05 * near, looped))),
+            size: Some([0, 1, 2].map(|k| keys(&sizes[i].iter().map(|size| size[k]).collect::<Vec<_>>(), 0.004, looped))),
         });
         Some(Clip { name: called.into(), frames, looped, bones: bones.collect() })
     }
@@ -378,6 +398,21 @@ struct Track {
 impl Track {
     fn read(b: &[u8], at: usize) -> Option<Track> {
         Some(Track { name: name_at(b, at)?, curves: u64_at(b, at + 8)?, base: u64_at(b, at + 16)?, flags: u32_at(b, at + 24)?, count: *b.get(at + 30)? as usize })
+    }
+
+    /// how much it's stretched along its own x, y and z
+    fn size(&self, b: &[u8], time: f32) -> Place {
+        let mut size = [1.0; 3];
+        if self.flags >> 3 & 1 == 1 {
+            size = std::array::from_fn(|k| f32_at(b, self.base + 4 * k).unwrap_or(1.0));
+        }
+        for i in 0..self.count {
+            let curve = self.curves + 0x30 * i;
+            if let (Some(to @ (4 | 8 | 12)), Some(value)) = (u32_at(b, curve + 0x14), curve_at(b, curve, time)) {
+                size[to as usize / 4 - 1] = value;
+            }
+        }
+        size
     }
 
     fn at(&self, b: &[u8], time: f32, rest: &Joint) -> (Turn, Place) {

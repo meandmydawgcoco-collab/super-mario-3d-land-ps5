@@ -27,6 +27,21 @@ const TILT_LOW: f32 = -0.15;
 const TILT_HIGH: f32 = 1.15;
 const NEAR: f32 = 750.0;
 const FAR: f32 = 1300.0;
+/// with a boss in the room, and over it
+const FAR_FIGHT: f32 = 1800.0;
+const FIGHT_TILT: (f32, f32) = (0.45, 0.75);
+const ABOVE: f32 = 1.12;
+/// how far to the side it can go there, the room looks whole that far
+const SIDEWAYS: f32 = 0.6;
+/// nothing moves Mario this far in a frame but the game itself, to another place
+const JUMPED: f32 = 2000.0;
+/// how far up or down he gets from the middle of the picture
+const LAG: f32 = 420.0;
+/// what a camera sees from top to bottom, in degrees: most of them 45, some in the clouds 10. In the camera, where that is
+const ANGLE: u32 = 0x3C;
+const USUAL: f32 = 45.0;
+/// ten seconds: narrow paths of clouds are run along sideways, a camera turning behind him would lead him off them
+const SETTLE: u32 = 600;
 /// how far things stay there while it's on, the game's own cameras show 2000
 const SIGHT: f32 = 20000.0;
 /// how far in front of a wall it stands
@@ -49,9 +64,24 @@ pub enum Mode {
     Behind,
 }
 
+/// the camera where a boss is fought
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Boss {
+    /// like everywhere else, but as far away as the game's own
+    #[default]
+    Same,
+    /// from high up, so all around Mario is in the picture
+    Above,
+    /// the game's own
+    Own,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FreeCamera {
     pub mode: Mode,
+    pub boss: Boss,
+    /// how far it should be, it gets there gently
+    wide: f32,
     /// the copied table's place, to the game
     pub(crate) room: u32,
     /// the camera taken over and its own table
@@ -67,11 +97,21 @@ pub struct FreeCamera {
     turning: [f32; 2],
     /// what it looks at
     target: [f32; 3],
+    /// a boss is in the picture
+    fight: bool,
+    /// the side his room is open to
+    front: Option<f32>,
     /// frames since the stick was touched
     rest: u32,
     seen: String,
     /// frames a camera for playing has been there
     waited: u32,
+    /// where Mario was a frame ago
+    mario: Option<[f32; 3]>,
+    /// the game put him somewhere else: that many steps on the ground until it swings behind him again, or a touch of the stick
+    settling: u32,
+    /// how much further off it stands, for a camera that sees a narrower angle
+    lens: f32,
     walls: Walls,
     /// how much of its distance walls leave it, eased
     room_left: Option<f32>,
@@ -101,8 +141,7 @@ fn lift(system: &mut System, state: &mut FreeCamera) -> Option<()> {
         if !TABLES.contains(&table) {
             return None;
         }
-        let name = system.memory.read32(camera + 4);
-        let name = if mapped(system, name & !3) { system.memory.read_cstring(name, 64) } else { String::new() };
+        let name = named(system, camera);
         let calc = system.memory.read32(table + 4 * CALC);
         if !playing(&name) || system.memory.read32(table + 4 * (FUNCTIONS - 1)) >> 20 == 0 || calc == EMPTY {
             return None;
@@ -186,6 +225,16 @@ fn playing(name: &str) -> bool {
     matches!(name, "Parallel" | "RailTower" | "ParallelVersus" | "ParallelTarget" | "TowerTarget" | "Follow")
 }
 
+/// the ones that also keep somebody else in the picture
+fn fighting(name: &str) -> bool {
+    matches!(name, "ParallelVersus" | "ParallelTarget" | "TowerTarget")
+}
+
+fn named(system: &mut System, camera: u32) -> String {
+    let name = system.memory.read32(camera + 4);
+    if mapped(system, name & !3) { system.memory.read_cstring(name, 64) } else { String::new() }
+}
+
 fn give_back(system: &mut System, state: &mut FreeCamera) {
     if let Some((camera, table)) = state.taken.take() {
         if mapped(system, camera) && system.memory.read32(camera) == state.room {
@@ -203,7 +252,7 @@ fn give_back(system: &mut System, state: &mut FreeCamera) {
 
 /// after a saved state: a camera taken over in it is the game's again, and taken over anew from where it stands if wanted
 pub(crate) fn loaded(system: &mut System, room: u32, taken: Option<(u32, u32)>) {
-    let mut state = FreeCamera { mode: system.freecam.mode, room, taken, sees_far: true, ..Default::default() };
+    let mut state = FreeCamera { mode: system.freecam.mode, boss: system.freecam.boss, room, taken, sees_far: true, ..Default::default() };
     give_back(system, &mut state);
     system.freecam = state;
 }
@@ -229,13 +278,19 @@ fn between(from: f32, to: f32) -> f32 {
 
 /// once a frame, after the game's own
 pub fn run(system: &mut System) {
-    let far = system.freecam.taken.filter(|_| system.freecam.mode != Mode::Off).map(|_| SIGHT);
+    let fight = system.freecam.boss != Boss::Same && odyssey::actor(system).and_then(|actor| current(system, actor)).is_some_and(|camera| fighting(&named(system, camera)));
+    let mode = match system.freecam.boss {
+        Boss::Above if fight => if system.freecam.mode == Mode::Off { Mode::Free } else { system.freecam.mode },
+        Boss::Own if fight => Mode::Off,
+        _ => system.freecam.mode,
+    };
+    let far = system.freecam.taken.filter(|_| mode != Mode::Off).map(|_| SIGHT);
     if far.is_some() || system.freecam.sees_far {
         clip::run(system, far);
         system.freecam.sees_far = far.is_some();
     }
-    let lifts = system.freecam.mode == Mode::Off && system.odyssey.enabled;
-    if system.freecam.mode == Mode::Off && !lifts && system.freecam.taken.is_none() {
+    let lifts = mode == Mode::Off && system.odyssey.enabled;
+    if mode == Mode::Off && !lifts && system.freecam.taken.is_none() {
         return;
     }
     let mut state = std::mem::take(&mut system.freecam);
@@ -250,12 +305,12 @@ pub fn run(system: &mut System) {
         system.freecam = state;
         return;
     }
-    if state.mode == Mode::Off || follow(system, &mut state).is_none() {
+    if mode == Mode::Off || follow(system, &mut state).is_none() {
         give_back(system, &mut state);
     }
     // the next level starts from its own view
-    if state.mode == Mode::Off || odyssey::actor(system).is_none() {
-        state = FreeCamera { mode: state.mode, room: state.room, seen: state.seen, sees_far: state.sees_far, ..Default::default() };
+    if mode == Mode::Off || odyssey::actor(system).is_none() {
+        state = FreeCamera { mode: state.mode, boss: state.boss, room: state.room, seen: state.seen, sees_far: state.sees_far, ..Default::default() };
     }
     system.freecam = state;
 }
@@ -270,7 +325,7 @@ impl FreeCamera {
         let (sin, cos) = self.yaw.sin_cos();
         let (high, flat) = tilt.min(TILT_HIGH + 0.2).sin_cos();
         // lower down it comes nearer, like Odyssey's
-        let distance = self.distance * (1.0 + (tilt - 0.35).clamp(-0.5, 0.5) * 0.4);
+        let distance = self.distance * self.lens.max(0.5) * (1.0 + (tilt - 0.35).clamp(-0.5, 0.5) * 0.4);
         let mut away = [sin * flat * distance, high * distance, cos * flat * distance];
         // not under the floor Mario stands on: it comes in along the ground instead
         let floor = 45.0 - LOOK_AT;
@@ -284,6 +339,10 @@ impl FreeCamera {
 
     /// how much of that way is free, w/ some room to its sides too
     fn room(&mut self, system: &mut System, collider: u32, away: [f32; 3]) -> f32 {
+        // the rooms of the bosses are made to be looked into through their walls
+        if self.fight {
+            return 1.0;
+        }
         let long = length(away);
         let (sin, cos) = self.yaw.sin_cos();
         let mut free = 1.0f32;
@@ -298,6 +357,13 @@ impl FreeCamera {
 fn follow(system: &mut System, state: &mut FreeCamera) -> Option<()> {
     let actor = odyssey::actor(system)?;
     let (block, ground, _) = odyssey::player(system)?;
+    // put somewhere far away at once (a launch into the clouds, a box w/ a room in it): the level has a view of its own there,
+    // the one that shows where to go. It starts from that
+    let mario = read(system, block);
+    if state.mario.replace(mario).is_some_and(|was| (0..3).any(|i| (was[i] - mario[i]).abs() > JUMPED)) {
+        give_back(system, state);
+        (state.distance, state.waited, state.lifted, state.room_left, state.settling) = (0.0, 0, 0.0, None, SETTLE);
+    }
     let camera = current(system, actor)?;
     let mut table = system.memory.read32(camera);
     if state.taken.is_none_or(|(taken, _)| taken != camera) {
@@ -305,8 +371,7 @@ fn follow(system: &mut System, state: &mut FreeCamera) -> Option<()> {
         if !TABLES.contains(&table) {
             return None;
         }
-        let name = system.memory.read32(camera + 4);
-        let name = if mapped(system, name & !3) { system.memory.read_cstring(name, 64) } else { String::new() };
+        let name = named(system, camera);
         if name != state.seen {
             log::info!("free camera: {name:?}, a {table:06X}");
             state.seen.clone_from(&name);
@@ -318,6 +383,11 @@ fn follow(system: &mut System, state: &mut FreeCamera) -> Option<()> {
         // the first one needs a moment to know where it stands
         state.waited += 1;
         if state.distance == 0.0 && state.waited < 20 {
+            return None;
+        }
+        // and one for a fight goes to its place after the boss has shown itself
+        let fight = fighting(&name);
+        if fight && state.waited < 45 {
             return None;
         }
         copy(system, state, table)?;
@@ -332,17 +402,31 @@ fn follow(system: &mut System, state: &mut FreeCamera) -> Option<()> {
         if state.distance == 0.0 {
             state.yaw = away[0].atan2(away[2]);
             state.tilt = away[1].atan2(flat).clamp(TILT_LOW, TILT_HIGH);
-            state.distance = long.clamp(NEAR, FAR);
+            state.distance = long.clamp(if state.settling > 0 { FAR } else { NEAR }, FAR);
             state.target = to;
         }
+        // back from a fight it comes nearer again
+        state.fight = fight;
+        state.front = (name == "ParallelTarget").then(|| away[0].atan2(away[2]));
+        state.wide = if fight { FAR_FIGHT } else { state.distance.min(FAR) };
+        if fight {
+            state.tilt = if state.boss == Boss::Above { ABOVE } else { state.tilt.clamp(FIGHT_TILT.0, FIGHT_TILT.1) };
+        }
+        log::debug!("free camera: {name} {long:.0} away, tilt {:.2}, fight {fight}", state.tilt);
         system.memory.write32(camera, state.room);
         state.taken = Some((camera, table));
     } else {
         table = state.taken?.1;
+        state.waited = state.waited.saturating_add(1);
     }
     let _ = table;
+    let angle = system.memory.read32(camera + ANGLE);
+    let angle = if mapped(system, angle) { f32::from_bits(system.memory.read32(angle)) } else { USUAL };
+    if state.waited % 60 == 0 {
+        log::trace!("free camera: sees {angle} degrees, {:.0} away", state.distance * state.lens);
+    }
+    state.lens = if (5.0..=90.0).contains(&angle) { (USUAL.to_radians() / 2.0).tan() / (angle.to_radians() / 2.0).tan() } else { 1.0 };
     let input = system.services.hid.input;
-    let mario = read(system, block);
     let speed = read(system, block + 0x24);
     let grounded = system.memory.read8(ground) == 1;
     // a stick at rest is never quite still; pushed further it turns more than twice as fast
@@ -352,10 +436,20 @@ fn follow(system: &mut System, state: &mut FreeCamera) -> Option<()> {
         *turning += (goal - *turning) * 0.25;
     }
     state.rest = if push == [0.0; 2] { state.rest.saturating_add(1) } else { 0 };
+    if push != [0.0; 2] {
+        state.settling = 0;
+    } else if grounded {
+        state.settling = state.settling.saturating_sub(1);
+    }
     state.yaw += state.turning[0];
+    if let Some(front) = state.front {
+        let off = between(front, state.yaw);
+        state.yaw += (off.clamp(-SIDEWAYS, SIDEWAYS) - off) * 0.3;
+    }
     state.tilt = (state.tilt + state.turning[1]).clamp(TILT_LOW, TILT_HIGH);
+    state.distance += (state.wide - state.distance) * 0.05;
     let running = speed[0].hypot(speed[2]);
-    if state.mode == Mode::Behind && state.rest > 30 && running > 4.0 {
+    if state.mode == Mode::Behind && !state.fight && state.settling == 0 && state.rest > 30 && running > 4.0 {
         // behind his back, slower the more he runs toward the camera: that way is how one looks back
         let behind = (-speed[0]).atan2(-speed[2]);
         let off = between(state.yaw, behind);
@@ -374,6 +468,8 @@ fn follow(system: &mut System, state: &mut FreeCamera) -> Option<()> {
     let up = goal[1] - state.target[1];
     let pace = if grounded { 0.12 } else if up < 0.0 || up > 250.0 { 0.1 } else { 0.02 };
     state.target[1] += up * pace;
+    // shot up into the sky he would leave the picture
+    state.target[1] = state.target[1].clamp(goal[1] - LAG, goal[1] + LAG);
     let player = system.memory.read32(actor + 0x74);
     let collider = system.memory.read32(player + 8);
     // no room behind him: it goes up over him until there is, as far as needed, and slowly down again
@@ -396,9 +492,10 @@ fn follow(system: &mut System, state: &mut FreeCamera) -> Option<()> {
     let left = state.room_left.unwrap_or(goal);
     let left = left + (goal - left) * if goal < left { 0.35 } else { 0.06 };
     state.room_left = Some(left);
-    let from: [f32; 3] = std::array::from_fn(|i| state.target[i] + away[i] * left);
+    let target = state.target;
+    let from: [f32; 3] = std::array::from_fn(|i| target[i] + away[i] * left);
     write(system, camera + 0x14, from);
-    write(system, camera + 0x20, state.target);
+    write(system, camera + 0x20, target);
     write(system, camera + 0x2C, [0.0, 1.0, 0.0]);
     Some(())
 }

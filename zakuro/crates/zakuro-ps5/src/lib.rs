@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
 use zakuro_core::backstage::{self, Page};
-use zakuro_core::freecam::Mode;
+use zakuro_core::freecam::{Boss, Mode};
 use zakuro_core::odyssey::{self, Moves};
 use zakuro_core::ps5::{app, button, set_app, Effects, Extras, APP_ROWS};
 use zakuro_core::services::hid::{InputState, PadState};
@@ -95,6 +95,8 @@ struct Display {
     moves: u8,
     /// a camera of its own on the right stick: 0 the game's, 1 free, 2 behind Mario
     free_camera: u8,
+    /// and in the bosses' rooms: 0 the same, 1 from above, 2 the game's own
+    boss_camera: u8,
     /// w/ those moves: Cappy, quicker pipes and Odyssey's sounds
     cappy: bool,
     pipes: bool,
@@ -109,7 +111,7 @@ struct Display {
 
 impl Default for Display {
     fn default() -> Self {
-        Display { smart: true, layout: 0, shape: 1, wide_3d: true, always_run: false, camera: 1, item_button: true, moves: 0, free_camera: 0, cappy: true, pipes: false, sounds: false, suits: false, collects: true, swap: false }
+        Display { smart: true, layout: 0, shape: 1, wide_3d: true, always_run: false, camera: 1, item_button: true, moves: 0, free_camera: 0, boss_camera: 0, cappy: true, pipes: false, sounds: false, suits: false, collects: true, swap: false }
     }
 }
 
@@ -132,6 +134,7 @@ impl Display {
             item_button: get("item_button").map_or(default.item_button, |value| value != 0),
             moves: get("odyssey_moves").unwrap_or(default.moves).min(2),
             free_camera: get("free_camera").unwrap_or(default.free_camera).min(2),
+            boss_camera: get("boss_camera").unwrap_or(default.boss_camera).min(2),
             cappy: get("odyssey_cappy").map_or(default.cappy, |value| value != 0),
             pipes: get("odyssey_pipes").map_or(default.pipes, |value| value != 0),
             sounds: get("odyssey_sounds").map_or(default.sounds, |value| value != 0),
@@ -143,7 +146,7 @@ impl Display {
 
     fn save(&self, data_dir: &Path) {
         let text = format!(
-            "smart_layout = {}\nlayout = {}\ntop_shape = {}\nwidescreen_3d = {}\nalways_run = {}\ncamera_stick = {}\nitem_button = {}\nodyssey_moves = {}\nfree_camera = {}\nodyssey_cappy = {}\nodyssey_pipes = {}\nodyssey_sounds = {}\nodyssey_every_powerup = {}\ncappy_collects = {}\nswap_shoulders = {}\n",
+            "smart_layout = {}\nlayout = {}\ntop_shape = {}\nwidescreen_3d = {}\nalways_run = {}\ncamera_stick = {}\nitem_button = {}\nodyssey_moves = {}\nfree_camera = {}\nboss_camera = {}\nodyssey_cappy = {}\nodyssey_pipes = {}\nodyssey_sounds = {}\nodyssey_every_powerup = {}\ncappy_collects = {}\nswap_shoulders = {}\n",
             u8::from(self.smart),
             self.layout,
             self.shape,
@@ -153,6 +156,7 @@ impl Display {
             u8::from(self.item_button),
             self.moves,
             self.free_camera,
+            self.boss_camera,
             u8::from(self.cappy),
             u8::from(self.pipes),
             u8::from(self.sounds),
@@ -454,8 +458,10 @@ impl Land {
         };
         system.odyssey.extras = odyssey::Extras { cappy: self.display.cappy, pipes: self.display.pipes, sounds: self.display.sounds, suits: self.display.suits, collects: self.display.collects };
         system.freecam.mode = [Mode::Off, Mode::Free, Mode::Behind][usize::from(self.display.free_camera).min(2)];
+        system.freecam.boss = [Boss::Same, Boss::Above, Boss::Own][usize::from(self.display.boss_camera).min(2)];
         if !odyssey::fits(system) {
             system.freecam.mode = Mode::Off;
+            system.freecam.boss = Boss::Same;
         }
     }
 
@@ -581,6 +587,7 @@ impl Land {
                 Row::new("Odyssey sounds", Some(if self.display.sounds { "On" } else { "Off" }.to_owned()), if self.display.moves == 2 { "Mario's moves and Cappy sound like in Odyssey. Needs SoundData in your Odyssey files." } else { "Only plays with the moves on Real Odyssey." }),
                 Row::new("Cappy with every power-up", on(self.display.suits), "Cappy also goes with fire, Tanooki, boomerang and the rest. While Mario has one of those, Triangle throws Cappy and Square stays the power-up's."),
                 Row::new("Cappy collects", on(self.display.collects), "On, Cappy brings back the coins, Star Medals and items he flies through. Off, only Mario collects them. Blocks and enemies he hits either way."),
+                Row::new("Camera with bosses", Some(["Same as everywhere", "From above", "The game's own"][usize::from(self.display.boss_camera).min(2)].to_owned()), "Where Mario fights Boom Boom, Pom Pom or Bowser. From above shows all around him, also with the camera on The game's own."),
             ],
             menu::SAVE_STATES => {
                 let mut rows = vec![Row::new("Save here", Some(format!("slot {}", self.slot)), "Left and right pick the slot, the confirm button saves.")];
@@ -673,6 +680,7 @@ impl Land {
                     4 => self.display.sounds = !self.display.sounds,
                     5 => self.display.suits = !self.display.suits,
                     6 => self.display.collects = !self.display.collects,
+                    7 => self.display.boss_camera = cycle(usize::from(self.display.boss_camera), 3) as u8,
                     _ => return,
                 }
                 self.odyssey(system);

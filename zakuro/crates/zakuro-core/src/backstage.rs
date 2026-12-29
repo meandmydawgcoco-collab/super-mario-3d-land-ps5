@@ -208,7 +208,7 @@ pub fn clock(system: &mut System) -> Option<u32> {
 const SUITS: [(u32, &str); 7] = [(0, "Super"), (1, "Small"), (2, "Fire"), (3, "Tanooki"), (4, "Boomerang"), (5, "Statue"), (6, "Invincible")];
 /// from his speed block to that, and the game's function that dresses him
 const FIGURE: u32 = 0x9C;
-const DRESS: u32 = 0x0018_270C;
+pub(crate) const DRESS: u32 = 0x0018_270C;
 
 /// why nothing can be done here, if so
 fn closed(system: &mut System) -> bool {

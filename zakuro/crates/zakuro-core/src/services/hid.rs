@@ -306,8 +306,9 @@ pub fn update(system: &mut System, mut input: InputState) {
     put32(system, base + PAD_BASE + 0x1C, buttons.bits());
 
     // circle pad range is about ±150 on hardware
-    let circle_x = (input.circle_x.clamp(-1.0, 1.0) * 150.0) as i16;
-    let circle_y = (input.circle_y.clamp(-1.0, 1.0) * 150.0) as i16;
+    let (push_x, push_y) = system.odyssey.pushed(input.circle_x, input.circle_y);
+    let circle_x = (push_x.clamp(-1.0, 1.0) * 150.0) as i16;
+    let circle_y = (push_y.clamp(-1.0, 1.0) * 150.0) as i16;
 
     let entry = base + PAD_BASE + SECTION_ENTRIES + next * 0x10;
     put32(system, entry, buttons.bits());

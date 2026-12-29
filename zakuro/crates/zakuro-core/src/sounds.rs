@@ -12,9 +12,9 @@ use zakuro_cpu::Bus;
 /// the parts of the list Mario and Cappy use
 const LISTS: [&str; 7] = ["Mario", "MarioFoot", "MarioShakeNoise", "MarioVoice", "Dokan", "DokanCommon", "PossessCap"];
 /// moves whose sounds are read, by how their names begin
-const MOVES: [&str; 28] = [
+const MOVES: [&str; 30] = [
     "Brake", "ClashWorldStandUp", "Hip", "Jump", "Rolling", "Land", "Spin", "Squat", "StartSpin", "Wall", "Swim", "HeadSl", "DiveIn", "Dokan", "FlyingWait", "Trample", "Damage", "Kick", "Pole", "TouchJump", "Push", "DashTurn", "Slide", "Brake", "Turn", "Run", "Dash",
-    "Snooze",
+    "Snooze", "Sleep", "WaitRelax",
 ];
 /// what's played by something happening and not by an animation
 const EVENTS: [&str; 20] = [
@@ -138,6 +138,8 @@ struct Part {
     longest: Option<f32>,
     /// quieter when slow: from which speed to which, and the loudness at both
     speed: Option<[f32; 4]>,
+    /// Cappy's own: how strongly being far from the camera counts
+    far: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -576,6 +578,7 @@ impl Book {
                         dull: matches!(one.get("DirectLpfFreq"), Value::Number(_)).then(|| one.get("DirectLpfFreq").number(1.0)),
                         longest: matches!(one.get("PlayMaxFrame"), Value::Number(_)).then(|| one.get("PlayMaxFrame").number(0.0)),
                         speed: matches!(volume, Value::Map(_)).then(|| ["InMin", "InMax", "OutMin", "OutMax"].map(|key| volume.get(key).number(1.0))),
+                        far: (*from == "PossessCap").then(|| one.get("DistanceFactorVol").number(1.0)),
                     })
                 }).collect();
                 if !parts.is_empty() {
@@ -606,6 +609,9 @@ struct Voice {
     /// ends w/ the animation or w/ Cappy's flight, and voices end each other
     group: Group,
     speaks: bool,
+    /// Cappy's are quieter the farther he is: how strongly, and how loud that leaves it now
+    far: Option<f32>,
+    near: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -619,6 +625,8 @@ enum Group {
 #[derive(Debug, Default)]
 pub struct Mixer {
     voices: Vec<Voice>,
+    /// what the way from the camera to Cappy leaves of his sounds
+    cappy: f32,
     chance: u32,
     last: HashMap<String, usize>,
 }
@@ -688,6 +696,8 @@ impl Mixer {
                 before: 0.0,
                 group,
                 speaks: play.voice,
+                far: part.far,
+                near: part.far.map_or(1.0, |far| self.cappy.powf(far)),
             });
         }
         if self.voices.len() > 24 {
@@ -702,12 +712,19 @@ impl Mixer {
         }
     }
 
+    /// Cappy is that far from the camera. His sounds are as loud as they get up to 220 and gone at 3000, in a straight line,
+    /// says Odyssey's list; most of them fall twice as steeply, which is what's left squared: measured 0.37 at some 1300
+    pub fn cappy_at(&mut self, far: f32) {
+        self.cappy = 1.0 - ((far - 220.0) / 2780.0).clamp(0.0, 1.0);
+    }
+
     pub fn silence(&mut self) {
         self.voices.clear();
     }
 
     pub fn mix(&mut self, out: &mut [[i16; 2]]) {
         for voice in &mut self.voices {
+            let near = voice.far.map_or(1.0, |far| self.cappy.powf(far));
             let data = &voice.wave.data;
             for to in out.iter_mut() {
                 if voice.wait > 0 {
@@ -744,7 +761,8 @@ impl Mixer {
                         break;
                     }
                 }
-                let value = (value * voice.loud * voice.fade) as i32;
+                voice.near += (near - voice.near) * 0.002;
+                let value = (value * voice.loud * voice.fade * voice.near) as i32;
                 *to = to.map(|own| (own as i32 + value).clamp(-32768, 32767) as i16);
             }
         }
@@ -786,11 +804,10 @@ impl Moves {
 
     /// nothing goes on any more: what repeats ends, what's played once may finish
     pub fn rest(&mut self, mixer: &mut Mixer) {
-        if !self.cap.is_empty() || !self.action.is_empty() {
-            mixer.end(Group::Cap);
-            mixer.end(Group::Move);
-            *self = Moves::default();
-        }
+        // whatever this remembers: a death or a new level starts it over while the mixer still plays
+        mixer.end(Group::Cap);
+        mixer.end(Group::Move);
+        *self = Moves::default();
     }
 
     /// Cappy's own animation, "" when he's on Mario's head
@@ -885,6 +902,12 @@ impl Quiet {
         }
     }
 
+    /// Mario's gone, and what he leaves behind goes with him: the next one may stand at the same address with lists of his own
+    pub fn gone(&mut self, system: &mut crate::System) {
+        self.rest(system);
+        *self = Quiet::default();
+    }
+
     fn mark(&mut self, system: &mut crate::System, want: [bool; 6]) {
         self.now = Some(want);
         for &(at, group) in &self.marks {
@@ -956,5 +979,21 @@ pub fn luigi(system: &mut crate::System) -> bool {
 pub fn loaded(system: &mut crate::System) {
     if system.memory.read32(NUMBER) == NUMBER_START {
         system.memory.write8(SHOP, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cappy_is_quieter_far_away() {
+        let mut mixer = Mixer::default();
+        mixer.cappy_at(100.0);
+        assert_eq!(mixer.cappy, 1.0);
+        mixer.cappy_at(1300.0);
+        assert!((mixer.cappy.powi(2) - 0.37).abs() < 0.02);
+        mixer.cappy_at(9000.0);
+        assert_eq!(mixer.cappy, 0.0);
     }
 }

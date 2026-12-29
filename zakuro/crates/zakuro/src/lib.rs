@@ -1586,13 +1586,13 @@ impl App {
 
     /// Super Mario 3D Land's moves and camera as the settings say
     fn apply_odyssey(&mut self) {
-        use zakuro_core::{freecam::Mode, odyssey::Moves};
+        use zakuro_core::{freecam::{Boss, Mode}, odyssey::Moves};
         let land = self.land();
         self.pad_panel.land = land;
         if !pad_panel::Tab::all(land).contains(&self.pad_panel.tab) {
             self.pad_panel.tab = pad_panel::Tab::default();
         }
-        self.menus.odyssey = land.then_some((self.settings.odyssey_moves.min(2), self.settings.free_camera.min(2), [self.settings.odyssey_cappy, self.settings.odyssey_pipes, self.settings.odyssey_sounds, self.settings.odyssey_every_powerup, self.settings.cappy_collects]));
+        self.menus.odyssey = land.then_some((self.settings.odyssey_moves.min(2), [self.settings.free_camera.min(2), self.settings.boss_camera.min(2)], [self.settings.odyssey_cappy, self.settings.odyssey_pipes, self.settings.odyssey_sounds, self.settings.odyssey_every_powerup, self.settings.cappy_collects]));
         let Some(game) = self.game.as_mut().filter(|_| land) else { return };
         let moves = [Moves::Game, Moves::Style, Moves::Files][usize::from(self.settings.odyssey_moves.min(2))];
         if let Err(error) = zakuro_core::odyssey::set(&mut game.system, moves, self.settings.odyssey_files.as_deref()) {
@@ -1601,6 +1601,7 @@ impl App {
         }
         game.system.odyssey.extras = zakuro_core::odyssey::Extras { cappy: self.settings.odyssey_cappy, pipes: self.settings.odyssey_pipes, sounds: self.settings.odyssey_sounds, suits: self.settings.odyssey_every_powerup, collects: self.settings.cappy_collects };
         game.system.freecam.mode = [Mode::Off, Mode::Free, Mode::Behind][usize::from(self.settings.free_camera.min(2))];
+        game.system.freecam.boss = [Boss::Same, Boss::Above, Boss::Own][usize::from(self.settings.boss_camera.min(2))];
     }
 
     /// gives the running game's cameras what the settings say they see, when it isn't what they have
@@ -1862,7 +1863,7 @@ impl App {
             }
             Action::Odyssey(moves, camera, extras) => {
                 [self.settings.odyssey_cappy, self.settings.odyssey_pipes, self.settings.odyssey_sounds, self.settings.odyssey_every_powerup, self.settings.cappy_collects] = extras;
-                (self.settings.odyssey_moves, self.settings.free_camera) = (moves, camera);
+                (self.settings.odyssey_moves, [self.settings.free_camera, self.settings.boss_camera]) = (moves, camera);
                 self.apply_settings();
             }
             Action::ChooseOdysseyFiles => self.choose_odyssey_files(),
@@ -2492,6 +2493,7 @@ impl App {
                 Row::new("Odyssey sounds", on(self.settings.odyssey_sounds), if self.settings.odyssey_moves == 2 { "Mario's moves and Cappy sound like in Odyssey. Needs SoundData next to ObjectData in your files." } else { "Needs your Odyssey files, with SoundData next to ObjectData." }),
                 Row::new("Cappy with every power-up", on(self.settings.odyssey_every_powerup), "Cappy also goes with fire, Tanooki, boomerang and the rest. While Mario has one of those, X throws Cappy and Y stays the power-up's."),
                 Row::new("Cappy collects", on(self.settings.cappy_collects), "On, Cappy brings back the coins, Star Medals and items he flies through. Off, only Mario collects them. Blocks and enemies he hits either way."),
+                Row::new("Camera with bosses", Some(pad_panel::BOSS_CAMERAS[usize::from(self.settings.boss_camera.min(2))].to_owned()), "Where Mario fights Boom Boom, Pom Pom or Bowser. From above shows all around him, also with the camera on The game's own."),
             ],
             Tab::TestSpots => {
                 let id = self.program_id().unwrap_or(0);
@@ -2658,6 +2660,10 @@ impl App {
                 }
                 7 => {
                     self.settings.cappy_collects = !self.settings.cappy_collects;
+                    self.apply_settings();
+                }
+                8 => {
+                    self.settings.boss_camera = cycle(usize::from(self.settings.boss_camera), 3) as u8;
                     self.apply_settings();
                 }
                 _ => {}

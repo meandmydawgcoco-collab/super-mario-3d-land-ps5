@@ -15,6 +15,10 @@ pub struct Bone {
     pub turn: [Vec<Key>; 3],
     /// where it is against the bone it hangs on, the game's own when not given
     pub place: Option<[Vec<Key>; 3]>,
+    /// how far it is from the game's own place
+    pub moved: Option<[Vec<Key>; 3]>,
+    /// how much it's stretched
+    pub size: Option<[Vec<Key>; 3]>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -36,7 +40,7 @@ pub fn parse(text: &str) -> Vec<Clip> {
         } else if let (true, Some(clip)) = (words.len() >= 4, clips.last_mut()) {
             let three = |from: usize, scale: f32| [0, 1, 2].map(|i| keys(words[from + i], scale));
             let place = (words.len() >= 7).then(|| three(4, 1.0));
-            clip.bones.push(Bone { name: words[0].into(), turn: three(1, std::f32::consts::PI / 180.0), place });
+            clip.bones.push(Bone { name: words[0].into(), turn: three(1, std::f32::consts::PI / 180.0), place, moved: None, size: None });
         }
     }
     clips
@@ -61,8 +65,9 @@ fn keys(word: &str, scale: f32) -> Vec<Key> {
     keys
 }
 
-/// the entry of Mario's table that is borrowed while an animation starts, one the game has no use for in its levels
-pub const BORROWED: &str = "DummyPropeller";
+/// the entry of Mario's table that is borrowed while an animation starts, one the game has no use for in its levels.
+/// Every body has it, small Mario too (he has no DummyPropeller)
+pub const BORROWED: &str = "WaitCourseSelect";
 /// the animation whose list of bones is copied, it has all of them
 const DONOR: &str = "CannonFly";
 /// one animation still blends out while the next plays, so they take turns
@@ -298,37 +303,40 @@ fn encode(system: &mut System, donor: u32, named: u32, to: u32, clip: &Clip, bod
         let flags = read(system, from);
         out.extend([0x0040_EFC0, 0, 5]);
         out[element + 1] = relative(element + 1, name);
-        out.extend([1.0f32.to_bits(); 3]);
-        // the turn, a fourth number that isn't used, then the place
-        let mut curves: Vec<(usize, &Vec<Key>, f32)> = Vec::new();
-        for (word, bit) in [(6, 9), (7, 10), (8, 11), (9, 0), (10, 13), (11, 14), (12, 15)] {
-            let own = if bit != 0 && flags >> bit & 1 == 1 { read(system, from + word * 4) } else { 0 };
+        // the size, the turn, a fourth number that isn't used, then the place
+        let mut curves: Vec<(usize, &Vec<Key>, f32, f32)> = Vec::new();
+        for (word, bit) in [(3, 6), (4, 7), (5, 8), (6, 9), (7, 10), (8, 11), (9, 0), (10, 13), (11, 14), (12, 15)] {
+            let fixed = flags >> bit & 1 == 1;
+            let own = if word < 6 { 1.0f32.to_bits() } else if bit != 0 && flags >> bit & 1 == 1 { read(system, from + word * 4) } else { 0 };
             let keys = mine.and_then(|bone| match word {
                 6..=8 => Some(&bone.turn[word as usize - 6]),
-                10..=12 => bone.place.as_ref().map(|place| &place[word as usize - 10]),
+                3..=5 => bone.size.as_ref().map(|size| &size[word as usize - 3]),
+                10..=12 => bone.place.as_ref().or(bone.moved.as_ref().filter(|_| fixed)).map(|place| &place[word as usize - 10]),
                 _ => None,
             });
             let by = if word >= 10 { body } else { 1.0 };
+            let from = if word >= 10 && mine.is_some_and(|bone| bone.place.is_none()) { f32::from_bits(own) } else { 0.0 };
             match keys {
                 Some(keys) if keys.len() > 1 => {
                     out[element] &= !(1 << bit);
-                    curves.push((out.len(), keys, by));
+                    curves.push((out.len(), keys, by, from));
                     out.push(0);
                 }
-                Some(keys) if keys.len() == 1 => out.push((keys[0].1 * by).to_bits()),
+                Some(keys) if keys.len() == 1 => out.push((from + keys[0].1 * by).to_bits()),
                 _ => out.push(own),
             }
         }
-        for (word, keys, by) in curves {
+        for (word, keys, by, from) in curves {
             out[word] = (out.len() - word) as u32 * 4;
             let (start, end) = (keys[0].0, keys[keys.len() - 1].0);
             // one stretch of keys, smooth between them
             out.extend([start.to_bits(), end.to_bits(), 0, 4, 1, 4]);
             out.extend([start.to_bits(), end.to_bits(), 0x68, keys.len() as u32, (1.0 / (end - start)).to_bits()]);
             for key in keys {
-                out.extend([key.0.to_bits(), (key.1 * by).to_bits(), (key.2 * by).to_bits()]);
+                out.extend([key.0.to_bits(), (from + key.1 * by).to_bits(), (key.2 * by).to_bits()]);
             }
         }
     }
     Some(out.iter().flat_map(|word| word.to_le_bytes()).collect())
 }
+

@@ -51,11 +51,14 @@ Click the touchpad and go to the **Odyssey (beta)** tab. You can change these an
 | --- | --- |
 | **Mario moves like in Odyssey** | **Off**, **Simple** (animations made for this port, no other files needed) or **Real Odyssey** (Mario's real animations and the real Cappy, from your own copy of Super Mario Odyssey) |
 | **Camera** | The game's own, Free, or Behind Mario: the right stick turns it |
+| **Camera with bosses** | The same as everywhere, from above, or the game's own: for Boom Boom, Pom Pom and Bowser |
 | **Cappy** | Off keeps the cap on Mario's head, all the other moves stay |
 | **Quicker pipes** | Roll or ground pound into a pipe to go straight in |
 | **Odyssey sounds** | Mario's moves, Cappy, pipes and water sound like in Odyssey. Needs `SoundData` in your files |
 | **Cappy with every power-up** | With a power-up on, Triangle throws Cappy and Square stays the power-up's own |
 | **Cappy collects** | On, he brings back the coins, Star Medals and items he flies through |
+
+With **Real Odyssey** Mario also takes hits like in Odyssey (thrown back, without the game stopping), and dozes off when you leave him alone.
 
 **Real Odyssey** needs `ObjectData` (and `SoundData` for the sounds) from your own dump of Super Mario Odyssey, in
 `/data/homebrew/PPSA93190/zakuro-data/odyssey/`. None of its files are in this repository or its releases.
