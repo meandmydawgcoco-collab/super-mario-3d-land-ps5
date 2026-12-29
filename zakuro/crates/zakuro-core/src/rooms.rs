@@ -1,6 +1,8 @@
 //! Super Mario 3D Land (European build): any stage as the next one entered from the map. The game keeps a record for each
 //! course of the map: the stage's name, its scenario and the model that stands on the map. While a stage is picked every
 //! course says that one; they're all put back once he's on the map again. What he finishes counts for the stage he was in.
+//! The records only change while the map is there: in a level the game looks its course up again when he loses a life, and a
+//! different stage in there ends the game.
 use crate::System;
 use zakuro_common::memory_map::PAGE_SIZE;
 use zakuro_cpu::Bus;
@@ -33,17 +35,45 @@ struct Led {
 #[derive(Debug, Clone, Default)]
 pub struct Rooms {
     led: Option<Led>,
+    /// what was picked away from the map, till it's there: a stage and its scenario, or none for the map as it was
+    next: Option<Option<(String, u32)>>,
+    on_map: bool,
 }
 
 impl Rooms {
-    /// whether he has been in it
-    pub fn entered(&self) -> bool {
-        self.led.as_ref().is_some_and(|led| led.entered)
+    /// the stage the map led to that he has been in since
+    pub fn entered(&self) -> Option<&str> {
+        self.led.as_ref().filter(|led| led.entered).map(|led| led.stage.as_str())
     }
 
     /// the stage the map leads to
     pub fn leads_to(&self) -> Option<&str> {
-        self.led.as_ref().map(|led| led.stage.as_str())
+        match &self.next {
+            Some(next) => next.as_ref().map(|(stage, _)| stage.as_str()),
+            None => self.led.as_ref().map(|led| led.stage.as_str()),
+        }
+    }
+
+    /// what a save state needs to put the map right later
+    pub(crate) fn words(&self) -> Vec<u32> {
+        let Some(led) = &self.led else { return Vec::new() };
+        let mut words = vec![u32::from(led.mapped) | u32::from(led.entered) << 1, led.name.unwrap_or(0), led.was.len() as u32];
+        words.extend(led.was.iter().flat_map(|&(at, value)| [at, value]));
+        words.extend(led.stage.bytes().map(u32::from));
+        words
+    }
+
+    pub(crate) fn from_words(words: &[u32]) -> Rooms {
+        let [flags, name, count, rest @ ..] = words else { return Rooms::default() };
+        let Some((was, stage)) = rest.split_at_checked(2 * *count as usize) else { return Rooms::default() };
+        let led = Led {
+            was: was.chunks_exact(2).map(|pair| (pair[0], pair[1])).collect(),
+            name: (*name != 0).then_some(*name),
+            stage: stage.iter().map(|&c| char::from(c as u8)).collect(),
+            mapped: flags & 1 != 0,
+            entered: flags & 2 != 0,
+        };
+        Rooms { led: Some(led), ..Default::default() }
     }
 }
 
@@ -78,11 +108,18 @@ fn courses(system: &mut System) -> Vec<Course> {
 
 /// the next course entered is this stage, whichever one is picked on the map
 pub fn lead(system: &mut System, stage: &str, scenario: u32) -> Result<(), String> {
-    give_back(system);
+    if !system.rooms.on_map {
+        // picked in a level, he has to come to the map first
+        if courses(system).is_empty() {
+            return Err("The map isn't there yet. Pick a save file first.".to_owned());
+        }
+        log::info!("rooms: {stage}, scenario {scenario}, once he's on the map");
+        system.rooms.next = Some(Some((stage.to_owned(), scenario)));
+        return Ok(());
+    }
+    put_back(system);
     let courses = courses(system);
-    // picked in a level, he has to come to the map first
-    let mapped = crate::odyssey::actor(system).is_none();
-    let mut led = Led { stage: stage.to_owned(), mapped, ..Default::default() };
+    let mut led = Led { stage: stage.to_owned(), mapped: true, ..Default::default() };
     let name = match courses.iter().find(|course| course.stage == stage) {
         Some(course) => course.name,
         None => {
@@ -107,8 +144,17 @@ pub fn lead(system: &mut System, stage: &str, scenario: u32) -> Result<(), Strin
     Ok(())
 }
 
-/// the map as it was
+/// the map as it was, once he's there
 pub fn give_back(system: &mut System) {
+    if system.rooms.on_map {
+        put_back(system);
+    } else {
+        system.rooms.next = Some(None);
+    }
+}
+
+fn put_back(system: &mut System) {
+    system.rooms.next = None;
     let Some(led) = system.rooms.led.take() else { return };
     for (at, value) in led.was {
         system.memory.write32(at, value);
@@ -118,35 +164,30 @@ pub fn give_back(system: &mut System) {
     }
 }
 
-/// the map as it was for a moment, and back
-pub(crate) fn lay_down(system: &mut System) -> Vec<(u32, u32)> {
-    let was = system.rooms.led.as_ref().map(|led| led.was.clone()).unwrap_or_default();
-    swap(system, &was)
-}
-
-pub(crate) fn take_up(system: &mut System, led: Vec<(u32, u32)>) {
-    swap(system, &led);
-}
-
-fn swap(system: &mut System, to: &[(u32, u32)]) -> Vec<(u32, u32)> {
-    to.iter()
-        .map(|&(at, value)| {
-            let now = system.memory.read32(at);
-            system.memory.write32(at, value);
-            (at, now)
-        })
-        .collect()
-}
-
 /// `on_map`: the game shows its map. Back there the courses are the game's own again
 pub fn run(system: &mut System, on_map: bool) {
+    system.rooms.on_map = on_map;
     let playing = !on_map && crate::odyssey::actor(system).is_some();
-    let Some(led) = &mut system.rooms.led else { return };
-    led.mapped |= on_map;
-    led.entered |= playing && led.mapped;
-    if led.entered && on_map {
-        log::info!("rooms: back on the map, the courses are the game's own again");
-        give_back(system);
+    if let Some(led) = &mut system.rooms.led {
+        led.mapped |= on_map;
+        led.entered |= playing && led.mapped;
+        if led.entered && on_map {
+            log::info!("rooms: back on the map, the courses are the game's own again");
+            let next = system.rooms.next.take();
+            put_back(system);
+            system.rooms.next = next;
+        }
+    }
+    if on_map {
+        match system.rooms.next.take() {
+            Some(Some((stage, scenario))) => {
+                if let Err(error) = lead(system, &stage, scenario) {
+                    log::warn!("rooms: {stage}: {error}");
+                }
+            }
+            Some(None) => put_back(system),
+            None => {}
+        }
     }
 }
 
@@ -169,4 +210,18 @@ pub fn things(system: &mut System) -> Vec<(u32, u32, [f32; 3], Vec<(u32, String)
         found.push((one, kind, at, names));
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_save_state_knows_how_the_map_was() {
+        let led = Led { was: vec![(0x1619_0000, 5), (0x1619_0004, 1)], name: Some(0x1620_0000), stage: "DownHillStage".to_owned(), mapped: true, entered: true };
+        let rooms = Rooms { led: Some(led), ..Default::default() };
+        let again = Rooms::from_words(&rooms.words());
+        assert_eq!(format!("{:?}", again.led), format!("{:?}", rooms.led));
+        assert!(Rooms::from_words(&[]).led.is_none() && Rooms::from_words(&[3, 0, 9, 1]).led.is_none());
+    }
 }

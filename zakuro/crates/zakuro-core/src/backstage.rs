@@ -365,7 +365,7 @@ fn go(system: &mut System, stage: &str, scenario: u32, name: &str) -> String {
 }
 
 fn in_room(system: &mut System) -> bool {
-    actor(system).is_some() && system.rooms.leads_to() == Some(leftovers::ROOM) && system.rooms.entered()
+    actor(system).is_some() && system.rooms.entered() == Some(leftovers::ROOM)
 }
 
 fn position(system: &mut System) -> Option<[f32; 3]> {

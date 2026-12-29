@@ -17,6 +17,7 @@ mod recompile;
 mod report;
 mod settings;
 mod pad_panel;
+mod portable;
 /// the controller menu's buttons, gilrs' here (the PS5 app has its own)
 mod pad_button {
     pub use gilrs::Button;
@@ -76,6 +77,8 @@ pub fn run(linked: Option<Linked>) {
 
 /// runs the emulator like run does, w/ an overlay over the game
 pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
+    // before anything reads the environment or starts a thread
+    portable::setup();
     report::init();
 
     // zakuro --recompile <rom> [update]: recompiles the game w/ the update given or the one beside it, then exits

@@ -150,6 +150,16 @@ impl Job {
     }
 }
 
+/// takes away the C and object files a finished library was made from, a few hundred MB nothing reads again
+fn tidy(library: &Path, program_id: u64) {
+    let made_from = library.with_file_name(format!("{program_id:016X}"));
+    if library.is_file() && made_from.join("code000.c").is_file() {
+        if let Err(error) = std::fs::remove_dir_all(&made_from) {
+            log::warn!("could not take away {}, {error}", made_from.display());
+        }
+    }
+}
+
 /// recompiles the game at rom right here, w/ the update found beside it, for the command line
 pub fn now(rom: &Path, given: Option<&Path>, download_compiler: bool) -> Result<(), String> {
     let program_id = zakuro_fs::Title::load(rom).map_err(|error| error.to_string())?.program_id();
@@ -206,6 +216,7 @@ pub fn now(rom: &Path, given: Option<&Path>, download_compiler: bool) -> Result<
     if let Some(stamp) = path.parent().map(|dir| dir.join(format!("{program_id:016X}.built-with"))) {
         let _ = std::fs::write(stamp, &from);
     }
+    tidy(&path, program_id);
     println!("progress 1 Done");
     Ok(())
 }
