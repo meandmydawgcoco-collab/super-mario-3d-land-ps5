@@ -2329,6 +2329,8 @@ fn ride(system: &mut System, state: &mut Odyssey, block: u32, ground: u32, name:
         state.since_crouch = 99;
         if (lets_go || boom) && calm && !pit {
             state.pops = true;
+            // others stand right there: a moment to get away
+            crate::hits::spare(system, ground - GROUND, SPARED);
         }
         return false;
     }
@@ -2467,6 +2469,8 @@ fn hide(system: &mut System, capture: &mut crate::capture::Capture) {
     }
 }
 
+/// steps in which nothing hurts him after he gets out of a creature, as long as that one is dazed
+const SPARED: u32 = 45;
 /// steps he shows it: 3.5 seconds in Odyssey, w/ the world standing still
 const WON_STEPS: u32 = 105;
 /// how far over his hand it is

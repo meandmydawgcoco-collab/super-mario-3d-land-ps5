@@ -68,16 +68,78 @@ pub(crate) fn model(system: &mut System, actor: u32) -> Option<(u32, u32)> {
         at = system.memory.read32(at).wrapping_add(next);
         mapped(system, at).then_some(())?;
     }
+    inside(system, at)
+}
+
+/// a model's file and its parts
+fn inside(system: &mut System, at: u32) -> Option<(u32, u32)> {
     let (resource, parts) = (system.memory.read32(at + 8), system.memory.read32(at + 0x174));
     let right = mapped(system, resource) && mapped(system, parts) && system.memory.read32(resource + 4) == u32::from_le_bytes(*b"CMDL") && system.memory.read32(parts + 4) == u32::from_le_bytes(*b"SOBJ");
     right.then_some((resource, parts))
 }
 
+/// the class of a dark shape behind things; whose it is stands at 0x60
+const SHAPE: u32 = 0x3D_64F8;
+/// the class of a piece on him: a hand, or the Tanooki suit's tail
+const PIECE: u32 = 0x3C_C900;
+/// the game's own: a thing goes, a thing is there
+const GO: u32 = 0x0027_D250;
+const COME: u32 = 0x0027_EA40;
+
+fn call(system: &mut System, function: u32, actor: u32) {
+    if let Err(error) = system.call_guest(function, &[actor], 200_000) {
+        log::warn!("cappy: {error}");
+    }
+}
+
+/// the model any of the game's things has
+fn of(system: &mut System, actor: u32) -> Option<(u32, u32)> {
+    mapped(system, actor).then_some(())?;
+    let mut at = actor + 0x28;
+    for next in [0, 8, 0] {
+        at = system.memory.read32(at).wrapping_add(next);
+        mapped(system, at).then_some(())?;
+    }
+    inside(system, at)
+}
+
+/// is it Mario's or Luigi's, by the name of its model?
+fn his(system: &mut System, actor: u32) -> bool {
+    let Some((resource, _)) = of(system, actor) else { return false };
+    let name = follow(system, resource + 0xC);
+    mapped(system, name) && [*b"Mari", *b"Luig"].iter().any(|own| (0..4).all(|i| system.memory.read8(name + i) == own[i as usize]))
+}
+
 /// every part of the model a player wears out of sight, for this picture. `hidden` keeps which ones were to be seen
 pub(crate) fn hide(system: &mut System, actor: u32, hidden: &mut Vec<u32>) {
-    let Some((resource, parts)) = model(system, actor) else { return };
-    let count = system.memory.read32(resource + 0xB4).min(16);
-    for at in (0..count).map(|i| parts + 0x88 * i + 0x24) {
+    let mut all: Vec<(u32, u32)> = model(system, actor).into_iter().collect();
+    for one in crate::pipes::actors(system) {
+        let class = system.memory.read32(one);
+        if class != SHAPE && class != PIECE || system.memory.read16(one + 0x54) != 0 || !his(system, one) {
+            continue;
+        }
+        all.extend(of(system, one));
+        // the dark shape shown where something stands before him is a model of its own, one for each suit, and knows the suit
+        let owner = system.memory.read32(one + 0x60);
+        if class == SHAPE && mapped(system, owner) {
+            all.extend(of(system, owner));
+            // his hands hang on that one
+            let (count, hands) = (system.memory.read32(owner + 0x64).min(8), system.memory.read32(owner + 0x68));
+            for at in (0..count).map(|i| hands + 4 * i) {
+                if mapped(system, at) {
+                    let hand = system.memory.read32(at);
+                    // an animation picks one of three shapes for each at every step, so the whole thing goes
+                    if mapped(system, hand) && system.memory.read32(hand) == PIECE && system.memory.read8(hand + 0x54) == 0 && system.memory.read32(GO) == 0xE92D_4010 {
+                        call(system, GO, hand);
+                        if !hidden.contains(&hand) {
+                            hidden.push(hand);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for at in all.into_iter().flat_map(|(resource, parts)| (0..system.memory.read32(resource + 0xB4).min(16)).map(move |i| parts + 0x88 * i + 0x24)).collect::<Vec<_>>() {
         if mapped(system, at) && system.memory.read32(at - 0x20) == u32::from_le_bytes(*b"SOBJ") && system.memory.read8(at) == 1 {
             system.memory.write8(at, 0);
             if !hidden.contains(&at) {
@@ -90,7 +152,14 @@ pub(crate) fn hide(system: &mut System, actor: u32, hidden: &mut Vec<u32>) {
 /// and back
 pub(crate) fn show_again(system: &mut System, hidden: &mut Vec<u32>) {
     for at in hidden.drain(..) {
-        if mapped(system, at) && system.memory.read32(at - 0x20) == u32::from_le_bytes(*b"SOBJ") {
+        if !mapped(system, at) {
+            continue;
+        }
+        if system.memory.read32(at) == PIECE {
+            if system.memory.read8(at + 0x54) == 1 && system.memory.read32(COME) == 0xE92D_4010 {
+                call(system, COME, at);
+            }
+        } else if system.memory.read32(at - 0x20) == u32::from_le_bytes(*b"SOBJ") {
             system.memory.write8(at, 1);
         }
     }

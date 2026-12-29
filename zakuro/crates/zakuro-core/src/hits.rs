@@ -9,6 +9,7 @@ use zakuro_cpu::Bus;
 const OBJECT: u32 = 0x50;
 const TABLE: u32 = 0x003C_D9A8;
 const HURT: u32 = 0x0018_2360;
+const SPARES: u32 = 0x0018_2330;
 /// in the page handed over: the table, the count, who called, where to go on, the code
 const AT: u32 = 0xE00;
 const COUNT: u32 = AT + 0x10;
@@ -70,6 +71,22 @@ impl Hits {
             if system.memory.read32(object) == page + AT {
                 system.memory.write32(object, TABLE);
             }
+        }
+    }
+}
+
+/// nothing hurts him for so many steps, and he blinks: what the game does after a hit
+pub fn spare(system: &mut System, player: u32, steps: u32) {
+    // the game's own way there: his object for hits, what keeps the count in it, and that one's seventh function
+    if system.memory.read32(SPARES) != 0xE92D_4010 || system.memory.read32(SPARES + 0x24) != 0xE592_2018 {
+        return;
+    }
+    let Some(keeper) = pointer(system, player + OBJECT).and_then(|object| pointer(system, object + 8)) else { return };
+    let Some(does) = pointer(system, keeper).map(|table| system.memory.read32(table + 0x18)) else { return };
+    log::debug!("odyssey: spared for {steps} steps, {does:06X}");
+    if (0x0010_0000..0x0040_0000).contains(&does) {
+        if let Err(error) = system.call_guest(does, &[keeper, steps], 100_000) {
+            log::warn!("odyssey: {error}");
         }
     }
 }
