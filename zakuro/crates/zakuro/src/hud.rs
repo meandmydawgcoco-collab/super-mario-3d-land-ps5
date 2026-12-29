@@ -24,6 +24,9 @@ pub fn all(ctx: &egui::Context, top: Rect, shown: &Shown, layout: zakuro_gpu::Sc
     if let Some(bubble) = shown.bubble {
         self::bubble(ctx, top, bubble);
     }
+    if let Some(ghost) = shown.ghost {
+        self::ghost(ctx, top, ghost);
+    }
     if let Some(count) = shown.moons {
         moon_name(ctx, top, count);
         // while he shows a moon there's nothing else
@@ -33,7 +36,7 @@ pub fn all(ctx: &egui::Context, top: Rect, shown: &Shown, layout: zakuro_gpu::Sc
         buried(ctx, top, count);
     }
     if let Some(view) = &shown.map {
-        map(ctx, top, view, layout == ScreenLayout::TopWithPiece);
+        map(ctx, top, view, layout == ScreenLayout::TopWithPiece, shown);
     }
     let medals = shown.medals.filter(|_| matches!(layout, ScreenLayout::TopOnly | ScreenLayout::TopWithPiece));
     if let Some(count) = medals {
@@ -57,6 +60,37 @@ fn snapshot(ctx: &egui::Context, top: Rect, age: u32) {
         let one = top.height() / 720.0;
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("snapshot"))).with_clip_rect(top);
         line(&painter, pos2(top.center().x, top.bottom() - 40.0 * one), "Sticks: move and turn    L / R: zoom    D-pad left / right: tilt    X: start over    B: back", 21.0 * one, seen);
+    }
+}
+
+/// the ghost of the best run: Mario's shape in pale light, his cap on and no legs
+fn ghost(ctx: &egui::Context, top: Rect, ghost: Bubble) {
+    let half = top.height() / 2.0;
+    let middle = top.center() + vec2(ghost.at[0], -ghost.at[1]) * half;
+    let one = ghost.size * half;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("ghost"))).with_clip_rect(top);
+    let color = |[r, g, b]: [u8; 3], part: f32| Color32::from_rgba_unmultiplied(r, g, b, (255.0 * part * ghost.seen) as u8);
+    let shape = |points: Vec<[f32; 2]>, color: Color32| {
+        // all of them can be seen from their middle
+        let (n, mut mesh) = (points.len() as u32, egui::Mesh::default());
+        let sum = points.iter().fold([0.0, 0.0], |s, p| [s[0] + p[0], s[1] + p[1]]);
+        mesh.colored_vertex(middle + vec2(sum[0], -sum[1]) / n as f32 * one, color);
+        points.iter().for_each(|p| mesh.colored_vertex(middle + vec2(p[0], -p[1]) * one, color));
+        (0..n).for_each(|i| mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n));
+        painter.add(egui::Shape::mesh(mesh));
+    };
+    let time = ctx.input(|input| input.time) as f32;
+    // the body, w/ a hem that waves
+    let mut body: Vec<[f32; 2]> = (0..=12).map(|i| (i as f32 / 12.0 * std::f32::consts::PI).sin_cos()).map(|(s, c)| [0.52 * c, 0.05 + 0.42 * s]).collect();
+    body.extend((0..=12).map(|i| [-0.52 + i as f32 / 12.0 * 1.04, -0.82 + 0.09 * (i as f32 * 1.57 + time * 7.0).sin()]));
+    shape(body, color([170, 210, 255], 0.75));
+    let round = |x: f32, y: f32, w: f32, h: f32| (0..20).map(|i| (i as f32 / 20.0 * std::f32::consts::TAU).sin_cos()).map(|(s, c)| [x + w * c, y + h * s]).collect::<Vec<_>>();
+    shape(round(0.0, 0.42, 0.46, 0.42), color([215, 235, 255], 0.95));
+    let cap = (0..=14).map(|i| (i as f32 / 14.0 * std::f32::consts::PI).sin_cos()).map(|(s, c)| [0.5 * c, 0.58 + 0.42 * s]).collect();
+    shape(cap, color([120, 170, 255], 1.0));
+    shape(round(0.0, 0.58, 0.56, 0.09), color([95, 145, 240], 1.0));
+    for x in [-0.15, 0.15] {
+        shape(round(x, 0.36, 0.06, 0.12), color([40, 60, 120], 1.0));
     }
 }
 
@@ -368,14 +402,15 @@ fn buried(ctx: &egui::Context, top: Rect, count: Count) {
 
 /// the level around Mario from above, north up, in the bottom right corner of the top screen
 /// `item`: the spare item is in that corner already
-fn map(ctx: &egui::Context, top: Rect, view: &View, item: bool) {
+fn map(ctx: &egui::Context, top: Rect, view: &View, item: bool, shown: &Shown) {
     let one = top.height() / 720.0;
     let side = 205.0 * one;
     let frame = Rect::from_min_size(top.right_bottom() - vec2(side + 18.0 * one, side + if item { 176.0 } else { 18.0 } * one), vec2(side, side));
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("mini map"))).with_clip_rect(frame.intersect(top));
     painter.rect_filled(frame, side * 0.09, Color32::from_rgba_unmultiplied(15, 22, 40, 190));
     let scale = side / 2.0 / REACH;
-    let at = |x: f32, z: f32| frame.center() + vec2(x - view.mario[0], z - view.mario[2]) * scale;
+    let across = if shown.mirror { -1.0 } else { 1.0 };
+    let at = |x: f32, z: f32| frame.center() + vec2((x - view.mario[0]) * across, z - view.mario[2]) * scale;
     // what's a room or a storey away isn't around him
     let storey = |high: f32| (high - view.mario[1]).abs();
     let mut floors: Vec<(f32, [Pos2; 3])> = Vec::new();
@@ -434,6 +469,9 @@ fn map(ctx: &egui::Context, top: Rect, view: &View, item: bool) {
         Kind::Medal | Kind::Moon => 5,
     });
     let dark = Stroke::new((side * 0.008).max(1.0), Color32::from_black_alpha(200));
+    if let Some(spot) = shown.ghost_at.map(|place| at(place[0], place[2])).filter(|&spot| inner.contains(spot)) {
+        painter.circle(spot, small * 1.2, Color32::from_rgba_unmultiplied(190, 225, 255, 210), dark);
+    }
     for (kind, place) in things {
         let mut spot = at(place[0], place[2]);
         if !inner.contains(spot) {
@@ -477,7 +515,7 @@ fn map(ctx: &egui::Context, top: Rect, view: &View, item: bool) {
         }
     }
     // Mario: a red arrow the way he goes
-    let front = vec2(view.front[0], view.front[1]);
+    let front = vec2(view.front[0] * across, view.front[1]);
     let across = vec2(-front.y, front.x);
     let size = small * 1.7;
     let middle = frame.center();

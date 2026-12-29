@@ -22,6 +22,7 @@ pub mod tev;
 pub mod texture;
 pub mod widescreen;
 pub mod night;
+pub mod mirror;
 pub mod snapshot;
 
 use format::ColorFormat;
@@ -1103,9 +1104,15 @@ impl Gpu {
             return;
         }
         let unwidened = self.widen_projection();
-        let unmoved = snapshot.then(|| self.vertex_shader.float_uniforms.clone());
+        let mirror = top && mirror::on() && self.internal[REG_DEPTH_COLOR_MASK] & 1 != 0 && widescreen::deep(&self.vertex_shader.float_uniforms);
+        let unmoved = (snapshot || mirror).then(|| self.vertex_shader.float_uniforms.clone());
         if snapshot {
             snapshot::look(&mut self.vertex_shader.float_uniforms);
+        }
+        let faces = self.internal[registers::REG_FACE_CULLING];
+        if mirror {
+            mirror::turn(&mut self.vertex_shader.float_uniforms);
+            self.internal[registers::REG_FACE_CULLING] = mirror::culls(faces);
         }
         let viewport = self.giant_viewport(memory, indexed);
         let dark = night::on() && top && widescreen::deep(&self.vertex_shader.float_uniforms) && self.night.begin(&mut self.internal[..], &mut self.resources.fog_table);
@@ -1117,6 +1124,9 @@ impl Gpu {
             for (register, value) in GIANT_REGISTERS.into_iter().zip(registers) {
                 self.internal[register] = value;
             }
+        }
+        if mirror {
+            self.internal[registers::REG_FACE_CULLING] = faces;
         }
         if let Some(uniforms) = unmoved {
             self.vertex_shader.float_uniforms = uniforms;

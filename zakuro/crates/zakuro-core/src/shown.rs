@@ -14,12 +14,25 @@ pub struct Bubble {
 impl Bubble {
     pub(crate) fn now(system: &mut System) -> Option<Bubble> {
         let bubble = system.odyssey.bubble()?;
+        Bubble::at(system, bubble.at, bubble.size, bubble.seen)
+    }
+
+    /// the ghost of the best run: thinner the nearer it is to Mario
+    pub(crate) fn ghost(system: &mut System) -> Option<Bubble> {
+        let at = system.ghost.at()?;
+        let (block, ..) = crate::odyssey::player(system)?;
+        let far = [0u32, 1, 2].map(|i| (at[i as usize] - f32::from_bits(system.memory.read32(block + 4 * i))).powi(2)).iter().sum::<f32>().sqrt();
+        Bubble::at(system, [at[0], at[1] + 62.0, at[2]], 72.0, ((far - 60.0) / 260.0).clamp(0.12, 0.62))
+    }
+
+    /// a place in the level as the picture has it
+    fn at(system: &mut System, at: [f32; 3], size: f32, seen: f32) -> Option<Bubble> {
         let camera = crate::odyssey::actor(system).and_then(|actor| crate::freecam::current(system, actor))?;
         let angle = system.memory.read32(camera + crate::freecam::ANGLE);
         let angle = if system.memory.mapping_at(angle).is_some() { f32::from_bits(system.memory.read32(angle)) } else { 0.0 };
         let angle = if (5.0..=90.0).contains(&angle) { angle } else { crate::freecam::USUAL };
-        let [x, y, one] = crate::snapshot::place(crate::snapshot::camera(system)?, angle, bubble.at)?;
-        Some(Bubble { at: [x, y], size: bubble.size * one, seen: bubble.seen })
+        let [x, y, one] = crate::snapshot::place(crate::snapshot::camera(system)?, angle, at)?;
+        Some(Bubble { at: [if system.mirror { -x } else { x }, y], size: size * one, seen })
     }
 }
 
@@ -31,13 +44,18 @@ pub struct Shown {
     pub map: Option<crate::minimap::View>,
     pub clock: Option<crate::timer::Clock>,
     pub bubble: Option<Bubble>,
+    /// the fastest run so far, and where it is on the map
+    pub ghost: Option<Bubble>,
+    pub ghost_at: Option<[f32; 3]>,
+    /// left is right: the map has to turn too
+    pub mirror: bool,
     /// snapshot mode, and how long it's been on
     pub snapshot: Option<u32>,
 }
 
 impl Shown {
     pub fn any(&self) -> bool {
-        self.health.is_some() || self.medals.is_some() || self.moons.is_some() || self.map.is_some() || self.clock.is_some() || self.bubble.is_some() || self.snapshot.is_some()
+        self.health.is_some() || self.medals.is_some() || self.moons.is_some() || self.map.is_some() || self.clock.is_some() || self.bubble.is_some() || self.ghost.is_some() || self.snapshot.is_some()
     }
 }
 
@@ -54,6 +72,9 @@ impl System {
             map: self.minimap.view().cloned(),
             clock: self.timer.clock(),
             bubble: self.bubble,
+            ghost: self.spook,
+            ghost_at: self.ghost.at(),
+            mirror: self.mirror,
             snapshot: None,
         }
     }

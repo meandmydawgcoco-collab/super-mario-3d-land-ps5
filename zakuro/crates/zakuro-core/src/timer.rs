@@ -20,6 +20,8 @@ pub struct Clock {
 #[derive(Debug, Clone, Default)]
 pub struct Timer {
     pub enabled: bool,
+    /// runs unseen, for the ghost
+    pub follow: bool,
     level: Option<String>,
     now: u32,
     still: u32,
@@ -38,13 +40,18 @@ impl Timer {
         (self.enabled && self.level.is_some()).then_some(Clock { now: self.now, best: self.before, done: self.done })
     }
 
+    /// the level, how long he's under way there, and once he's at the flagpole whether that was the fastest
+    pub(crate) fn run(&self) -> Option<(&str, u32, Option<bool>)> {
+        Some((self.level.as_deref()?, self.now, self.done))
+    }
+
     /// after a saved state: this isn't a run to keep
     pub(crate) fn loaded(&mut self) {
-        *self = Timer { enabled: self.enabled, best: self.best.take(), ..Default::default() };
+        *self = Timer { enabled: self.enabled, follow: self.follow, best: self.best.take(), ..Default::default() };
     }
 
     pub(crate) fn frame(&mut self, system: &mut System) {
-        if !self.enabled || !crate::odyssey::fits(system) {
+        if !self.enabled && !self.follow || !crate::odyssey::fits(system) {
             self.level = None;
             return;
         }

@@ -27,10 +27,11 @@ const fn one(key: &'static str, group: usize, name: &'static str, files: bool, s
     Switch { key, group, name, about, files, start }
 }
 
-pub const SWITCHES: [Switch; 16] = [
+pub const SWITCHES: [Switch; 20] = [
     one("odyssey_cappy", 0, "Cappy", false, true, "Off keeps the cap on Mario's head, all the other moves stay."),
     one("cappy_collects", 0, "Cappy collects", false, true, "On, Cappy brings back the coins, Star Medals and items he flies through. Off, only Mario collects them. Blocks and enemies he hits either way."),
     one("odyssey_every_powerup", 0, "Cappy with every power-up", false, false, "Cappy also goes with fire, Tanooki, boomerang and the rest. While Mario has one of those, one button throws Cappy and the other stays the power-up's."),
+    one("captures", 0, "Captures", true, false, "Throw Cappy at a Goomba, Paragoomba, Bullet Bill or Cheep Cheep and Mario takes it over. Goombas stack when they land on each other. Crouch lets go."),
     one("odyssey_pipes", 0, "Quicker pipes", false, false, "Rolling or ground pounding into a pipe goes straight in, like in Odyssey."),
     one("odyssey_sounds", 0, "Odyssey sounds", true, false, "Mario's moves and Cappy sound like in Odyssey. Needs SoundData in your files."),
     one("odyssey_moons", 1, "Power Moons", true, false, "Three to five in every level, hidden away from the Star Medals. Mario or Cappy takes them, and they give all the health back. The ones found before are blue. From the next start of the game on."),
@@ -40,10 +41,13 @@ pub const SWITCHES: [Switch; 16] = [
     one("bubble_rescue", 2, "Bubble rescue", false, false, "A fall into a pit costs one heart, or the power-up, and a bubble carries Mario back to safe ground. With his last heart, or small, he's lost like always. Lava is still lava."),
     one("mini_map", 3, "Mini map", false, false, "Where Mario is in the level from above, with its coins, Star Medals, moons, enemies, pipes and flags. North is up."),
     one("speedrun_timer", 3, "Speedrun timer", false, false, "Times every level to the flagpole and keeps the best one. Pauses don't count."),
+    one("ghost_run", 3, "Ghost of the best run", false, false, "Mario's fastest run through a level comes along as a ghost, from the second time on. Beat it to the flagpole."),
     one("snapshot_mode", 3, "Snapshot mode", false, false, "Down on the D-pad stops the game for a picture from anywhere, like in Odyssey. Sticks move and turn, L and R zoom, left and right tilt, X starts over, B goes on."),
     one("daredevil", 4, "Daredevil", false, false, "One hit and it's over, whatever Mario has on. No bubble comes for him either."),
     one("moon_gravity", 4, "Moon gravity", false, false, "Mario jumps and falls like in the Moon Kingdom. Everybody else stays on the ground."),
     one("night", 4, "Night", false, false, "The sun is down in every level. Mind the edges."),
+    one("super_speed", 4, "Super speed", false, false, "Mario runs almost twice as fast. The edges come almost twice as fast too."),
+    one("mirror_mode", 4, "Mirror mode", false, false, "Every level the other way round: left is right, and nothing is where Mario remembers it."),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,10 +98,15 @@ impl Switches {
             rescue: self.on("bubble_rescue"),
             daredevil: self.on("daredevil"),
             floaty: self.on("moon_gravity"),
+            captures: self.on("captures"),
+            fast: self.on("super_speed"),
         };
         system.timer.enabled = self.on("speedrun_timer");
         system.snapshot.enabled = self.on("snapshot_mode");
         system.night = self.on("night");
+        system.mirror = self.on("mirror_mode");
+        system.ghost.enabled = self.on("ghost_run");
+        system.timer.follow = self.on("ghost_run");
         system.gates.enabled = self.on("odyssey_moons") && self.on("moon_gates");
         system.minimap.shown = self.on("mini_map");
     }
@@ -171,7 +180,7 @@ mod tests {
     fn a_group_opens_and_closes() {
         assert_eq!(items(0, true).len(), 4 + GROUPS.len());
         assert_eq!(items(0xFF, false).len(), 3 + GROUPS.len() + SWITCHES.len());
-        assert_eq!(items(0b10, false)[5], Item::Switch(5));
+        assert_eq!(items(0b10, false)[5], Item::Switch(SWITCHES.iter().position(|switch| switch.group == 1).unwrap_or(0)));
     }
 
     #[test]

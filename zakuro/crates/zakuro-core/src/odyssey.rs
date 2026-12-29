@@ -23,6 +23,8 @@ const LEAST: f32 = 0.42;
 /// Odyssey's slowest and fastest run, what it gains a step on the way up (22 over 20 steps) and loses on the way down
 const RUN_MIN: f32 = 6.0;
 const RUN_MAX: f32 = 28.0;
+/// w/ super speed
+const RUN_FAST: f32 = 50.0;
 const RUN_GAIN: f32 = 1.0;
 const RUN_BRAKE: f32 = 5.6;
 /// faster than running, after a dive or a roll, wears off this slowly while the stick's held
@@ -349,11 +351,15 @@ pub struct Extras {
     pub daredevil: bool,
     /// he falls like on the moon
     pub floaty: bool,
+    /// Cappy takes over creatures
+    pub captures: bool,
+    /// he runs much faster than he should
+    pub fast: bool,
 }
 
 impl Default for Extras {
     fn default() -> Self {
-        Extras { cappy: true, pipes: false, sounds: false, suits: false, collects: true, hearts: false, moons: false, buried: true, rescue: false, daredevil: false, floaty: false }
+        Extras { cappy: true, pipes: false, sounds: false, suits: false, collects: true, hearts: false, moons: false, buried: true, rescue: false, daredevil: false, floaty: false, captures: false, fast: false }
     }
 }
 
@@ -445,6 +451,9 @@ pub struct Odyssey {
     hurt: Option<Hurt>,
     won: Option<Won>,
     rescue: crate::rescue::Rescue,
+    capture: crate::capture::Capture,
+    /// he jumps out of a creature in this step
+    pops: bool,
     /// he stands over something buried
     pub(crate) digs: bool,
     /// who did it feels nothing meanwhile: his sensors, each with its owner
@@ -578,7 +587,9 @@ impl Odyssey {
         let jumps = if self.enabled && self.idle < 4 && (self.hush || cancels) { PadState::A | PadState::B } else { PadState::empty() };
         let throws = if self.enabled && self.late > 0 { PadState::Y | PadState::X } else if self.enabled && self.suited && self.cap.is_none() && self.idle < 4 { PadState::X } else { PadState::empty() };
         let crouch = if self.enabled && self.veil && self.idle < 4 { CROUCH } else { PadState::empty() };
-        aims | jumps | throws | crouch | if self.hangs() { crate::ledge::HIDDEN } else { PadState::empty() }
+        // a creature walks and jumps, no more
+        let captured = if self.enabled && self.capture.on() && self.idle < 4 { PadState::Y | PadState::X | CROUCH | if self.capture.dives() { PadState::A | PadState::B } else { PadState::empty() } } else { PadState::empty() };
+        captured | aims | jumps | throws | crouch | if self.hangs() { crate::ledge::HIDDEN } else { PadState::empty() }
     }
 
     /// he comes down on the ground w/ all his weight right now
@@ -1043,6 +1054,8 @@ pub fn run(system: &mut System) {
 pub(crate) fn whole(system: &mut System) {
     let mut passed = std::mem::take(&mut system.odyssey.passed);
     let_feel(system, &mut passed);
+    let mut capture = std::mem::take(&mut system.odyssey.capture);
+    capture.over(system);
     settle(system);
 }
 
@@ -1429,6 +1442,19 @@ fn act(system: &mut System) {
             give_back(system, &mut state);
         }
     }
+    // the level is over for him, and so is that
+    if state.capture.on() && ["Goal", "Die", "Dead", "Demo", "Dokan"].iter().any(|own| called(system, name).starts_with(own)) {
+        let mut capture = std::mem::take(&mut state.capture);
+        page(system, &mut state);
+        puff(system, &state, "Appear");
+        capture.vanish(system);
+        capture.end(system);
+        state.capture = capture;
+        // Cappy flies again, so he can come home
+        if let Some(keeper) = boomerang(system).and_then(|at| pointer(system, at - THROWN_AT + 0x2C)) {
+            system.memory.write32(keeper + 8, FLY);
+        }
+    }
     // at the flagpole everything is the game's: no spin, no dive, no sound goes on, and Cappy is back
     if called(system, name).starts_with("Goal") {
         if state.cap.is_some() || !state.shown.is_empty() || !state.lent.is_empty() {
@@ -1448,6 +1474,10 @@ fn act(system: &mut System) {
         state.name = called(system, name);
         state.run = 0.0;
         state.last = now;
+        system.odyssey = state;
+        return;
+    }
+    if stepped && ride(system, &mut state, block, ground, name, &mut now) {
         system.odyssey = state;
         return;
     }
@@ -1544,13 +1574,15 @@ fn act(system: &mut System) {
         state.air = None;
         state.since_crouch = 99;
     }
-    if stepped && cap(system, &mut state, block, f32::from_bits(now[4]), held) && !state.name.starts_with("Swim") {
-        let ground_ = state.grounded;
+    let off = stepped && cap(system, &mut state, block, f32::from_bits(now[4]), held);
+    let pops = std::mem::take(&mut state.pops);
+    if (off || pops) && !state.name.starts_with("Swim") {
+        let ground_ = state.grounded || pops;
         log::debug!("odyssey: off the cap{}", if ground_ { " on the ground" } else { "" });
         let leap = if ground_ { CAP_JUMP_GROUND } else { CAP_JUMP };
         state.leap = Some((leap, leap.rise, f32::from_bits(now[3]).hypot(f32::from_bits(now[5]))));
         state.leapt = 0;
-        state.bounced = !ground_;
+        state.bounced = !ground_ && !pops;
         state.thrown = false;
         state.dive = false;
         state.drill = false;
@@ -1913,7 +1945,7 @@ fn act(system: &mut System) {
                 vy = next + took + state.owed * 0.3;
                 let stick = system.services.hid.input;
                 let push = stick.circle_x.hypot(stick.circle_y).min(1.0);
-                let over = if state.dive { leap.speed } else if push > 0.5 { (over + 1.0).min(leap.top) } else { (over - 2.0).max(0.0) }.max(if started { leap.speed } else { 0.0 });
+                let over = if state.dive { leap.speed } else if push > 0.5 { if state.extras.fast { (over + 2.0).min(leap.top.max(RUN_FAST)) } else { (over + 1.0).min(leap.top) } } else { (over - 2.0).max(0.0) }.max(if started { leap.speed } else { 0.0 });
                 state.leap = Some((leap, next, over));
                 let (mut vx, mut vz) = (vx, vz);
                 if state.dive && state.air.is_none() {
@@ -2079,7 +2111,8 @@ fn act(system: &mut System) {
             } else if state.turned < 8 && push > 0.5 {
                 state.run = state.run.max(TURN_RUN - TURN_GAIN);
             }
-            let goal = if push < 0.15 { 0.0 } else if state.spin > 0 || state.swing > 0 { push * SPIN_SPEED } else { RUN_MIN + push * (RUN_MAX - RUN_MIN) };
+            let most = if state.extras.fast { RUN_FAST } else { RUN_MAX };
+            let goal = if push < 0.15 { 0.0 } else if state.spin > 0 || state.swing > 0 { push * SPIN_SPEED } else { RUN_MIN + push * (most - RUN_MIN) };
             state.unroll &= state.run > goal;
             state.run = if state.unroll {
                 // out of a roll Odyssey takes off a twentieth each of its frames
@@ -2087,7 +2120,7 @@ fn act(system: &mut System) {
             } else if (state.spin > 0 || state.swing > 0) && state.run > goal {
                 // spinning and throwing slow him down softly
                 (state.run * 0.9).max(goal)
-            } else if state.run < goal { (state.run + if state.turned < TURN_STEPS { TURN_GAIN } else { RUN_GAIN + state.run * 0.035 }).min(goal) } else if goal > 20.0 && state.run > goal { (state.run - RUN_EASE).max(goal) } else { (state.run - RUN_BRAKE).max(goal) };
+            } else if state.run < goal { (state.run + if state.turned < TURN_STEPS { TURN_GAIN } else { (RUN_GAIN + state.run * 0.035) * if state.extras.fast { 2.5 } else { 1.0 } }).min(goal) } else if goal > 20.0 && state.run > goal { (state.run - RUN_EASE).max(goal) } else { (state.run - RUN_BRAKE).max(goal) };
             // letting go at a run he leans back to stop
             if state.real.is_some() && !state.skid {
                 if push < 0.15 && state.run > 14.0 && state.shown.is_empty() && state.swing == 0 && state.spin == 0 && state.name == "Move" {
@@ -2225,6 +2258,215 @@ fn win(system: &mut System, state: &mut Odyssey, block: u32, ground: u32, name: 
     true
 }
 
+/// Mario in a creature. True while he's nothing but that
+fn ride(system: &mut System, state: &mut Odyssey, block: u32, ground: u32, name: u32, now: &mut [u32; 6]) -> bool {
+    use crate::capture::Way;
+    let mut capture = std::mem::take(&mut state.capture);
+    capture.wake(system);
+    let move_ = called(system, name);
+    let read = now.map(f32::from_bits);
+    let at = [read[0], read[1], read[2]];
+    let stands = system.memory.read8(ground) == 1;
+    let free = ["Wait", "Move", "Run", "Walk", "Jump", "Fall", "Land", "Dash", "Brake", "Turn", "Squat", "Trample", "Boomerang", "Throw", "Hip"].iter().any(|own| move_.starts_with(own));
+    // one that swims is no use on land, all others none in the water
+    let wet = move_.starts_with("Swim");
+    let free = if capture.on() && !capture.dives() { if capture.kind().way == Way::Swims { wet } else { free } } else { free || wet };
+    // creatures don't hold on to walls
+    let wall = capture.on() && !capture.dives() && move_.starts_with("Wall");
+    let calm = (free || wall) && state.hurt.is_none() && state.won.is_none() && !state.rescue.flies() && !state.pipes.crouch();
+    if !capture.on() {
+        let cappy = state.cap.as_ref().filter(|cap| cap.flew && cap.flying > 2 && !cap.quick).map(|cap| cap.last);
+        if cappy.is_none() || !calm {
+            capture.leave(system);
+        }
+        if let (true, true, true, Some(cappy)) = (state.extras.captures, state.real.is_some(), calm, cappy) {
+            if let Some((actor, _)) = capture.near(system, cappy, wet) {
+                page(system, state);
+                if capture.start(system, state.page, actor, at) {
+                    give_back(system, state);
+                    show(system, state, "");
+                    (state.leap, state.air, state.roll) = (None, None, None);
+                    (state.dive, state.drill, state.skid, state.unroll, state.veil) = (false, false, false, false, false);
+                    (state.spin, state.swing, state.flip) = (0, 0, 0);
+                    if !wet {
+                        go(system, ground, FALL);
+                    }
+                }
+            }
+        }
+        if !capture.on() {
+            state.capture = capture;
+            return false;
+        }
+    }
+    let own_cap = state.cap.is_some();
+    let lets_go = !capture.dives() && state.since_crouch <= 1 && state.crouching;
+    let boom = capture.boom(system, at) || wall && capture.kind().way == Way::Shoots;
+    if wall {
+        go(system, ground, FALL);
+    }
+    // a pit takes the creature, not him: he's himself again b4, for the bubble or the game to go on as ever
+    page(system, state);
+    let pit = !stands && read[4] < -8.0 && !capture.dives() && crate::rescue::Rescue::deadly(system, state.page, at);
+    if stands && !capture.dives() && state.extras.rescue && !state.extras.daredevil {
+        let collider = system.memory.read32(ground - GROUND + 8);
+        state.rescue.know(system, collider);
+        state.rescue.stands(at, true);
+    }
+    if pit || !calm || !own_cap || lets_go || boom || !capture.holds(system) || !state.extras.captures {
+        if boom {
+            capture.explode(system, state.page);
+        }
+        log::debug!("odyssey: out of it, {move_}, calm {calm}, cap {own_cap}, pit {pit}, boom {boom}");
+        capture.end(system);
+        state.capture = capture;
+        if let Some(cap) = state.cap.as_mut() {
+            (cap.round, cap.path, cap.after, cap.held, cap.home, cap.turned, cap.quick) = (false, None, None, HOLD_STEPS, true, true, true);
+            if let Some(keeper) = boomerang(system).and_then(|at| pointer(system, at - THROWN_AT + 0x2C)) {
+                system.memory.write32(keeper + 8, FLY);
+            }
+        }
+        state.since_crouch = 99;
+        if (lets_go || boom) && calm && !pit {
+            state.pops = true;
+        }
+        return false;
+    }
+    let kind = capture.kind();
+    let goal = capture.goal(system);
+    let (mut speed, mut place) = ([read[3], read[4], read[5]], at);
+    if capture.dives() {
+        // Mario goes in head first
+        let part = (capture.steps + 1) as f32 / crate::capture::DIVES as f32;
+        if let Some(goal) = goal {
+            place = [0, 1, 2].map(|i| capture.from[i] + (goal[i] - capture.from[i]) * part);
+            place[1] += (part * std::f32::consts::PI).sin() * 70.0 + 2.0;
+        }
+        speed = [0.0; 3];
+        show(system, state, "Dive");
+    } else {
+        if !state.shown.is_empty() {
+            show(system, state, "");
+        }
+        hide(system, &mut capture);
+        if capture.steps == crate::capture::DIVES {
+            puff(system, state, "Appear");
+        }
+        let buttons = system.services.hid.input.buttons;
+        let faster = buttons.intersects(PadState::Y | PadState::X);
+        let pace = if faster { kind.pace * 1.6 } else { kind.pace };
+        let fast = speed[0].hypot(speed[2]);
+        let to = stick(system).unwrap_or_default();
+        let pushed = to.0.hypot(to.1).min(1.0);
+        match kind.way {
+            Way::Walks | Way::Flaps => {
+                if fast > pace {
+                    (speed[0], speed[2]) = (speed[0] / fast * pace, speed[2] / fast * pace);
+                }
+                if kind.way == Way::Flaps {
+                    speed[1] = if state.jumping && state.pushed_for < 90 { (speed[1] + 7.0).min(15.0) } else { speed[1].max(-9.0) };
+                }
+            }
+            Way::Shoots => {
+                let front = capture.steer((pushed > 0.3).then_some(to));
+                (speed[0], speed[1], speed[2]) = (front.0 * pace, 0.0, front.1 * pace);
+                place[1] = capture.level;
+            }
+            Way::Swims => {
+                let up = if state.jumping { 14.0 } else if faster { -14.0 } else { 0.0 };
+                let want = [to.0 * kind.pace, up, to.1 * kind.pace];
+                let glide = capture.glide;
+                capture.glide = [0, 1, 2].map(|i| glide[i] + (want[i] - glide[i]) * 0.16);
+                speed = capture.glide;
+            }
+        }
+        page(system, state);
+        if let Some(under) = capture.stack(system, state.page, at, speed[1] < 0.0) {
+            place = under;
+            speed[1] = 0.0;
+        }
+    }
+    for (i, v) in place.into_iter().chain(speed).enumerate() {
+        now[i] = v.to_bits();
+        system.memory.write32(block + [0, 4, 8, 0x24, 0x28, 0x2C][i], now[i]);
+    }
+    let mut front = [0xC, 0x14].map(|o| f32::from_bits(system.memory.read32(block + o)));
+    let (way, fast) = (kind.way, speed[0].hypot(speed[2]));
+    if !capture.dives() && (way == Way::Shoots || way == Way::Swims && fast > 3.0) {
+        front = [speed[0] / fast, speed[2] / fast];
+        for (o, v) in [0xC, 0x14].into_iter().zip(front) {
+            system.memory.write32(block + o, v.to_bits());
+        }
+    }
+    page(system, state);
+    capture.friends(system, place);
+    if !capture.dives() {
+        capture.step(system, state.page, place, (front[0], front[1]), speed, stands);
+    } else {
+        capture.steps += 1;
+    }
+    // Cappy sits on its head
+    if let (Some(cap), Some(thrown)) = (state.cap.as_mut(), boomerang(system)) {
+        let under = if capture.dives() { goal.unwrap_or(place) } else { [place[0] + speed[0], place[1] + if stands { 0.0 } else { speed[1] }, place[2] + speed[2]] };
+        let to = [under[0], under[1] + capture.head(), under[2]];
+        (cap.steps, cap.flying, cap.held, cap.round, cap.path, cap.after, cap.last) = (50, cap.flying.max(LENT + 1), 0, false, None, None, to);
+        put(system, thrown, to);
+        put(system, thrown + SPEED, [0.0; 3]);
+        if let Some(body) = pointer(system, thrown - THROWN_AT + 0x20).filter(|body| system.memory.mapping_at(body + LAST_AT + 8).is_some()) {
+            put(system, body + LAST_AT, to);
+        }
+        // the game's phase for one that isn't thrown does nothing at all
+        if let Some(keeper) = pointer(system, thrown - THROWN_AT + 0x2C) {
+            system.memory.write32(keeper + 8, if capture.dives() { FLY } else { IDLE });
+        }
+        if !capture.dives() {
+            still(system, state.page, thrown - THROWN_AT, "Spin");
+            crate::capture::sits(system, state.page, thrown - THROWN_AT, front[0].atan2(front[1]));
+        }
+        if system.memory.read32(block + FIGURE) == BOOMERANG {
+            system.memory.write32(block + FIGURE, cap.own);
+        }
+    }
+    state.capture = capture;
+    state.name = move_;
+    state.run = 0.0;
+    state.grounded = stands;
+    state.last = *now;
+    true
+}
+
+/// where everything of one of the game's classes is, for tests
+pub fn places(system: &mut System, class: u32) -> Vec<[f32; 3]> {
+    let mut all = crate::pipes::actors(system);
+    all.retain(|&one| system.memory.read32(one) == class && system.memory.read16(one + 0x54) == 0);
+    all.into_iter().filter_map(|one| crate::pipes::place(system, one)).collect()
+}
+
+/// the nearest of them goes there, from where Mario is, for tests. Class 0 is any that can be captured, that far before him
+pub fn bring(system: &mut System, class: u32, by: [f32; 3]) {
+    if system.odyssey.capture.on() {
+        return;
+    }
+    let Some((block, ..)) = player(system) else { return };
+    let me = [0, 4, 8].map(|i| f32::from_bits(system.memory.read32(block + i)));
+    let front = [0xC, 0x14].map(|i| f32::from_bits(system.memory.read32(block + i)));
+    let by = if class == 0 { [front[0] * by[2].abs(), by[1], front[1] * by[2].abs()] } else { by };
+    let mut all = crate::pipes::actors(system);
+    all.retain(|&one| system.memory.read16(one + 0x54) == 0 && if class == 0 { crate::capture::can(system, one) } else { system.memory.read32(one) == class });
+    let far = |system: &mut System, one: u32| crate::pipes::place(system, one).map_or(f32::MAX, |at| (at[0] - me[0]).hypot(at[2] - me[2]));
+    if let Some((away, one)) = all.into_iter().map(|one| (far(system, one), one)).min_by(|a, b| a.0.total_cmp(&b.0)) {
+        log::debug!("odyssey: brought {one:08X} from {away:.0} away, Mario at {me:.0?}");
+        move_to(system, one, [0, 1, 2].map(|i| me[i] + by[i]));
+    }
+}
+
+/// all of Mario, out of sight
+fn hide(system: &mut System, capture: &mut crate::capture::Capture) {
+    if let Some(actor) = actor(system) {
+        crate::cappy::hide(system, actor, &mut capture.hidden);
+    }
+}
+
 /// steps he shows it: 3.5 seconds in Odyssey, w/ the world standing still
 const WON_STEPS: u32 = 105;
 /// how far over his hand it is
@@ -2266,7 +2508,7 @@ fn puff(system: &mut System, state: &Odyssey, name: &str) {
 }
 
 /// the same from anything in the game that has it
-fn emit(system: &mut System, page: u32, actor: u32, name: &str) {
+pub(crate) fn emit(system: &mut System, page: u32, actor: u32, name: &str) {
     const EMIT: u32 = 0x27_BEA0;
     if page == 0 || system.memory.read32(EMIT) & 0xFFFF_0000 != 0xE92D_0000 {
         return;
@@ -2732,7 +2974,7 @@ fn leave_alone(system: &mut System, numb: &mut Vec<(u32, u32, u32)>, mario: [f32
 }
 
 /// one of the game's things doesn't feel Mario any more, nor he it, `off` says which of its sensors that took
-fn pass_through(system: &mut System, off: &mut Vec<(u32, u32)>, one: u32) {
+pub(crate) fn pass_through(system: &mut System, off: &mut Vec<(u32, u32)>, one: u32) {
     let sensors = |system: &mut System, one: u32| -> Vec<u32> {
         let Some(group) = pointer(system, one + 0x30) else { return Vec::new() };
         let Some(list) = pointer(system, group + 8) else { return Vec::new() };
@@ -2763,7 +3005,7 @@ fn pass_through(system: &mut System, off: &mut Vec<(u32, u32)>, one: u32) {
 }
 
 /// and now it does
-fn let_feel(system: &mut System, off: &mut Vec<(u32, u32)>) {
+pub(crate) fn let_feel(system: &mut System, off: &mut Vec<(u32, u32)>) {
     for (sensor, owner) in off.drain(..) {
         if system.memory.mapping_at(sensor + 0x28).is_some() && system.memory.read32(sensor + 0x28) == owner && system.memory.read8(sensor + FEELS) == 0 {
             if let Err(error) = system.call_guest(FEEL, &[sensor], 100_000) {

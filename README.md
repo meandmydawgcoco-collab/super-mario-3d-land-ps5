@@ -60,11 +60,15 @@ The extras are in five lists that open and close: Moves and Cappy, Power Moons, 
 | **Bubble rescue** | A fall into a pit costs one heart (or the power-up), and a bubble carries Mario back to safe ground. Lava is still lava |
 | **Mini map** | The level around Mario from above: its ground, coins, Star Medals, moons, enemies, pipes and flags |
 | **Speedrun timer** | Times every level to the flagpole and keeps your best time |
+| **Ghost of the best run** | Your fastest run through a level comes along as a ghost, from the second time on |
 | **Snapshot mode** | Down on the D-pad stops the game, and you take your picture from anywhere |
 | **Daredevil** | One hit and it's over |
 | **Moon gravity** | Mario jumps and falls like in the Moon Kingdom |
 | **Night** | The sun is down in every level |
+| **Super speed** | With the Odyssey moves on. Mario runs almost twice as fast |
+| **Mirror mode** | Every level the other way round, left is right |
 | **Cappy** | Off keeps the cap on Mario's head, all the other moves stay |
+| **Captures** | With **Real Odyssey**. Throw Cappy at a Goomba, Paragoomba, Bullet Bill, Banzai Bill or Cheep Cheep and Mario takes it over: Goombas stack, Paragoombas and bills fly, Cheep Cheeps swim. Crouch lets go |
 | **Quicker pipes** | Roll or ground pound into a pipe to go straight in |
 | **Odyssey sounds** | Mario's moves, Cappy, pipes and water sound like in Odyssey. Needs `SoundData` in your files |
 | **Cappy with every power-up** | With a power-up on, Triangle throws Cappy and Square stays the power-up's own |
@@ -77,7 +81,7 @@ With **Real Odyssey** Mario also takes hits like in Odyssey (thrown back, withou
 `MarioHeadTexture.szs`, `CapManHeroEyes.szs`, `PlayerAnimation.szs`, `Shine.szs` (moons), `LifeMaxUpItem.szs` (Life-Up Hearts),
 `MarioColorLuigiCap.szs` and `MarioColorLuigiHeadTexture.szs` (Luigi's Cappy). None of its files are in this repository or its releases.
 
-Not included: capturing enemies, picking things up, 8-bit pipes and two-player Cappy. Controller vibration is there as a test and off by default. It isn't proven safe yet: an older test build with vibration, light bar and trigger effects once made a whole PS5 crash. Leave it off unless you want to help test, and save first.
+Not included: capturing other enemies, picking things up, 8-bit pipes and two-player Cappy. Controller vibration is there as a test and off by default. It isn't proven safe yet: an older test build with vibration, light bar and trigger effects once made a whole PS5 crash. Leave it off unless you want to help test, and save first.
 
 ## Status
 

@@ -14,6 +14,7 @@ pub mod memory;
 pub mod microphone;
 pub mod mods;
 pub mod cappy;
+mod capture;
 pub mod freecam;
 pub mod hearts;
 pub mod medals;
@@ -21,6 +22,7 @@ pub mod minimap;
 pub mod gates;
 pub mod rescue;
 pub mod timer;
+pub mod ghost;
 pub mod snapshot;
 pub mod shown;
 pub mod moons;
@@ -202,6 +204,13 @@ pub struct System {
     bubble: Option<shown::Bubble>,
     /// 3D Land's levels at night
     pub night: bool,
+    /// and the other way round, left for right
+    pub mirror: bool,
+    /// Mario's own count of steps there, and pictures since it went on: more than a few and it's a pause
+    mirror_still: (u32, u32),
+    pub ghost: ghost::Ghost,
+    /// the ghost of the best run, where it is in the picture
+    spook: Option<shown::Bubble>,
     pub medals: medals::Medals,
     /// the pages of teleports, leftovers and the way out when stuck
     pub backstage: backstage::Backstage,
@@ -323,6 +332,10 @@ impl System {
             snapshot: Default::default(),
             bubble: None,
             night: false,
+            mirror: false,
+            mirror_still: (0, 99),
+            ghost: Default::default(),
+            spook: None,
             medals: Default::default(),
             backstage: Default::default(),
             rumble: Default::default(),
@@ -410,8 +423,21 @@ impl System {
         self.minimap = minimap;
         let mut timer = std::mem::take(&mut self.timer);
         timer.frame(self);
+        let mut ghost = std::mem::take(&mut self.ghost);
+        ghost.frame(self, timer.run());
+        self.ghost = ghost;
         self.timer = timer;
-        zakuro_gpu::night::set(self.night && odyssey::fits(self) && odyssey::player(self).is_some());
+        let level = (self.night || self.mirror) && odyssey::fits(self) && odyssey::player(self).is_some();
+        zakuro_gpu::night::set(self.night && level);
+        zakuro_gpu::mirror::set(self.mirror && level);
+        if self.mirror {
+            let count = odyssey::doing(self).map(|(_, count)| count);
+            self.mirror_still = match count.filter(|_| level) {
+                Some(count) if count != self.mirror_still.0 => (count, 0),
+                Some(count) => (count, self.mirror_still.1.saturating_add(1)),
+                None => (0, 99),
+            };
+        }
         if self.config.moons {
             let mut moons = std::mem::take(&mut self.moons);
             moons.frame(self);
@@ -433,6 +459,7 @@ impl System {
         }
         self.next_frame_boundary = self.cpu.cycles + CYCLES_PER_FRAME;
         self.bubble = shown::Bubble::now(self);
+        self.spook = shown::Bubble::ghost(self);
         self.end_frame();
         FrameOutcome::Completed
     }
@@ -1190,7 +1217,14 @@ impl System {
     }
 
     /// what the buttons, circle pad and touch screen are doing, HID reports it from the next frame on
-    pub fn set_input(&mut self, input: InputState) {
+    pub fn set_input(&mut self, mut input: InputState) {
+        // the way he sees it: in a level turned round right is left
+        if self.mirror && zakuro_gpu::mirror::on() && (self.mirror_still.1 < 4 || self.snapshot.busy()) {
+            use services::hid::PadState;
+            let swap = |buttons: PadState, a: PadState, b: PadState| (buttons - (a | b)) | if buttons.contains(a) { b } else { PadState::empty() } | if buttons.contains(b) { a } else { PadState::empty() };
+            input.buttons = swap(swap(input.buttons, PadState::LEFT, PadState::RIGHT), PadState::C_STICK_LEFT, PadState::C_STICK_RIGHT);
+            (input.circle_x, input.c_stick_x) = (-input.circle_x, -input.c_stick_x);
+        }
         self.services.hid.input = input;
     }
 

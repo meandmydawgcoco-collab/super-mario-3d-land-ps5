@@ -73,6 +73,29 @@ pub(crate) fn model(system: &mut System, actor: u32) -> Option<(u32, u32)> {
     right.then_some((resource, parts))
 }
 
+/// every part of the model a player wears out of sight, for this picture. `hidden` keeps which ones were to be seen
+pub(crate) fn hide(system: &mut System, actor: u32, hidden: &mut Vec<u32>) {
+    let Some((resource, parts)) = model(system, actor) else { return };
+    let count = system.memory.read32(resource + 0xB4).min(16);
+    for at in (0..count).map(|i| parts + 0x88 * i + 0x24) {
+        if mapped(system, at) && system.memory.read32(at - 0x20) == u32::from_le_bytes(*b"SOBJ") && system.memory.read8(at) == 1 {
+            system.memory.write8(at, 0);
+            if !hidden.contains(&at) {
+                hidden.push(at);
+            }
+        }
+    }
+}
+
+/// and back
+pub(crate) fn show_again(system: &mut System, hidden: &mut Vec<u32>) {
+    for at in hidden.drain(..) {
+        if mapped(system, at) && system.memory.read32(at - 0x20) == u32::from_le_bytes(*b"SOBJ") {
+            system.memory.write8(at, 1);
+        }
+    }
+}
+
 /// the joints of the model a player wears, by name: turned and placed against the one each hangs on
 pub fn joints(system: &mut System, actor: u32) -> Option<Vec<crate::smo::Joint>> {
     let (resource, _) = model(system, actor)?;

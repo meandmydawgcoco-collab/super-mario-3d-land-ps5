@@ -244,6 +244,7 @@ impl System {
         self.moons.loaded();
         self.gates.loaded();
         self.timer.loaded();
+        self.ghost.loaded();
         self.snapshot.loaded();
         self.minimap.loaded(&map);
         for cheat in self.cheats.iter_mut().filter(|cheat| cheat.builtin) {

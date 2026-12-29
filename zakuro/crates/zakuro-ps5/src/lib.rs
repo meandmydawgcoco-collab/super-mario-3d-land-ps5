@@ -584,7 +584,7 @@ impl Land {
                 Row::new("Right stick turns the camera", Some(["Off", "On", "On, inverted"][usize::from(self.display.camera).min(2)].to_owned()), "The 3DS game only had the D-pad for this. The D-pad still works."),
                 Row::new("L2 and R2 use the spare item", on(self.display.item_button), "Instead of touching it. The touchpad works too."),
                 Row::new("Swap L1/R1 and L2/R2", on(self.display.swap), "L2 and R2 crouch, L1 and R1 use the spare item. In the menu nothing changes."),
-                Row::new("Vibration (test)", on(self.display.vibration), "New and not tried on many controllers yet: save first, and turn it off if anything acts up. Shakes for hits, hard landings, enemies, the checkpoint, the goal, Bowser and buried moons."),
+                Row::new("Vibration (test)", on(self.display.vibration), "Not proven safe yet: an older test once made the whole PS5 crash. Save first, and leave it off if you're not testing. Shakes for hits, hard landings, enemies, the checkpoint, the goal, Bowser and buried moons."),
             ],
             menu::ODYSSEY if !odyssey::fits(system) => Vec::new(),
             menu::ODYSSEY => switches::items(self.display.open, false)
