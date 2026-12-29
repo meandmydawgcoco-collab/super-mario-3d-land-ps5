@@ -34,7 +34,7 @@ pub const SWITCHES: [Switch; 16] = [
     one("odyssey_pipes", 0, "Quicker pipes", false, false, "Rolling or ground pounding into a pipe goes straight in, like in Odyssey."),
     one("odyssey_sounds", 0, "Odyssey sounds", true, false, "Mario's moves and Cappy sound like in Odyssey. Needs SoundData in your files."),
     one("odyssey_moons", 1, "Power Moons", true, false, "Three to five in every level, hidden away from the Star Medals. Mario or Cappy takes them, and they give all the health back. The ones found before are blue. From the next start of the game on."),
-    one("buried_moons", 1, "Buried moons", true, true, "From World 2 on, one of a level's moons is under the ground. The signal at the bottom left gets quicker the nearer Mario is. Ground pound right there!"),
+    one("buried_moons", 1, "Buried moons", true, true, "From World 2 on, most levels have a moon under the ground. The signal at the bottom left gets quicker the nearer Mario is. Ground pound right there!"),
     one("moon_gates", 1, "Moons open the gates", true, true, "Levels locked behind Star Medals also open with that many Power Moons. Either one will do."),
     one("odyssey_health", 2, "Odyssey health", true, false, "Three hits instead of power-ups and small Mario. A coin gives one back, a power-up all three. The star still makes him invincible. Some levels hide a Life-Up Heart: with it there are six."),
     one("bubble_rescue", 2, "Bubble rescue", false, false, "A fall into a pit costs one heart, or the power-up, and a bubble carries Mario back to safe ground. With his last heart, or small, he's lost like always. Lava is still lava."),

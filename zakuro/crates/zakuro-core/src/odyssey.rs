@@ -2249,10 +2249,11 @@ pub(crate) fn move_to(system: &mut System, actor: u32, at: [f32; 3]) {
     }
 }
 
-/// and comes back
+/// and comes back, the way its own kind does (`APPEAR` is the boomerang's alone)
 pub(crate) fn bring_back(system: &mut System, actor: u32) {
-    if system.memory.read32(APPEAR) == 0xE92D_4010 {
-        if let Err(error) = system.call_guest(APPEAR, &[actor], 200_000) {
+    const COME: u32 = 0x0027_FF70;
+    if system.memory.read32(COME) == 0xE590_1000 && system.memory.read32(COME + 8) == 0xE12F_FF11 {
+        if let Err(error) = system.call_guest(COME, &[actor], 200_000) {
             log::warn!("odyssey: {error}");
         }
     }
@@ -3101,6 +3102,7 @@ const THROWN_AT: u32 = 0xCC;
 const GONE: u32 = 0x54;
 /// the game's own way to put it away
 const PUT_AWAY: u32 = 0x0027_D250;
+/// the boomerang's own way to come back, for nothing else
 const APPEAR: u32 = 0x0016_19C0;
 /// the step of Odyssey's throw he leaves the hand with
 const LEAVES: u32 = 6;

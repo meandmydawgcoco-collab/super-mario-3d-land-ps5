@@ -94,7 +94,7 @@ fn main() {
     // ZAKURO_EXTRAS="1011": Cappy, quick pipes, Odyssey's sounds, Cappy w/ every power-up
     if let Ok(extras) = std::env::var("ZAKURO_EXTRAS") {
         let on = |i: usize| extras.as_bytes().get(i) == Some(&b'1');
-        system.odyssey.extras = zakuro_core::odyssey::Extras { cappy: on(0), pipes: on(1), sounds: on(2), suits: on(3), collects: std::env::var("ZAKURO_COLLECTS").map_or(true, |s| s != "0") };
+        system.odyssey.extras = zakuro_core::odyssey::Extras { cappy: on(0), pipes: on(1), sounds: on(2), suits: on(3), collects: std::env::var("ZAKURO_COLLECTS").map_or(true, |s| s != "0"), ..Default::default() };
     }
     // ZAKURO_ODYSSEY_AT="2000:0,2040:2" changes it on the way: 0 off, 1 on, 2 w/ the files
     let odyssey_at: Vec<(u64, u8)> = std::env::var("ZAKURO_ODYSSEY_AT").map_or_else(|_| Vec::new(), |list| list.split(',').filter_map(|part| part.split_once(':')).map(|(at, to)| (at.parse().unwrap(), to.parse().unwrap())).collect());

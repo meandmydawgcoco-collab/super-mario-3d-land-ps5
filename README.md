@@ -54,7 +54,7 @@ The extras are in five lists that open and close: Moves and Cappy, Power Moons, 
 | **Camera** | The game's own, Free, or Behind Mario: the right stick turns it |
 | **Camera with bosses** | The same as everywhere, from above, or the game's own: for Boom Boom, Pom Pom and Bowser |
 | **Power Moons** | With **Real Odyssey**. Three to five in every level, 351 in all, shaped like the ones in your files and each with its own title. Mario or Cappy takes them. Works from the next start of the game |
-| **Buried moons** | From World 2 on, one of a level's moons is under the ground. A signal gets quicker the nearer Mario is, and he looks around for it. Ground pound on the spot |
+| **Buried moons** | From World 2 on, most levels have a moon under the ground. A signal gets quicker the nearer Mario is, and he looks around for it. Ground pound on the spot |
 | **Moons open the gates** | Levels locked behind Star Medals also open with that many Power Moons |
 | **Odyssey health** | With **Real Odyssey**. Three hits like in Odyssey, no small Mario and no power-ups. A coin gives one back, a power-up all three. 50 levels hide a Life-Up Heart, and with it there are six. The star still makes Mario invincible |
 | **Bubble rescue** | A fall into a pit costs one heart (or the power-up), and a bubble carries Mario back to safe ground. Lava is still lava |
