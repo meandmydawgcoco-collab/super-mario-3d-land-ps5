@@ -115,6 +115,9 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
         return;
     };
     let dir = dir(data_dir, title.program_id());
+    if title.program_id() == 0x0004_0000_0005_3F00 {
+        crate::leftovers::make(title, &dir);
+    }
     if !dir.is_dir() {
         return;
     }

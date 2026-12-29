@@ -1,0 +1,2532 @@
+//! Odyssey-style movement for Super Mario 3D Land (European build), an option that is off by default.
+//! The game keeps Mario's position, direction and speed in one block, stepped 30 times a second. After a frame in which it
+//! stepped, this changes the speed it left there. Nothing in the game's code changes, so turning it off is immediate.
+//! Speeds are units per step: Odyssey steps 60 times a second, so its speeds count twice here and its accelerations four times.
+
+use crate::System;
+use crate::services::hid::PadState;
+use zakuro_cpu::Bus;
+
+pub const TITLE: u64 = 0x0004_0000_0005_3F00;
+/// where the game keeps the pointer to its application object
+pub(crate) const APPLICATION: u32 = 0x003E_23C4;
+/// how long he's proud of a triple jump
+const PROUD_STEPS: u32 = 34;
+/// jumps in a row need a landing at most this many steps ago (10 frames in Odyssey)
+const CHAIN_STEPS: u32 = 5;
+/// the first jump, standing and at full speed, and the second in a row
+const FIRST_JUMP: Leap = Leap { rise: 34.0, gravity: 6.0, speed: 0.0, top: 28.0, hold: 4 };
+const FIRST_RISE: f32 = 39.0;
+const SECOND_JUMP: Leap = Leap { rise: 42.0, gravity: 6.0, speed: 0.0, top: 28.0, hold: 4 };
+/// Odyssey's slowest and fastest run, what it gains a step on the way up (22 over 20 steps) and loses on the way down
+const RUN_MIN: f32 = 6.0;
+const RUN_MAX: f32 = 28.0;
+const RUN_GAIN: f32 = 1.0;
+const RUN_BRAKE: f32 = 5.6;
+/// faster than running, after a dive or a roll, wears off this slowly while the stick's held
+const RUN_EASE: f32 = 0.5;
+/// slowest speed that still counts as running into the next jump
+const CHAIN_SPEED: f32 = 6.0;
+/// how far a jump went for the next to count as one more in a row
+const CHAIN_WAY: f32 = 120.0;
+
+/// flying over the ground like in Odyssey: the speed he left the ground with stays when the stick's let go, forward builds up,
+/// back brakes and turns him round, and to the side comes on top
+#[derive(Debug, Clone, Copy)]
+struct Air {
+    speed: (f32, f32),
+    front: (f32, f32),
+    /// what forward and back stop at
+    base: f32,
+    steering: Steering,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Steering {
+    front: f32,
+    back: f32,
+    side: f32,
+    /// the least `base`
+    base: f32,
+}
+
+const STEER: Steering = Steering { front: 2.0, back: 4.0, side: 1.2, base: 22.0 };
+const STEER_FLIP: Steering = Steering { front: 0.8, back: 0.8, side: 0.8, base: 18.0 };
+const STEER_SIDE_FLIP: Steering = Steering { front: 1.0, back: 2.0, side: 0.3, base: 18.0 };
+const STEER_THROW: Steering = Steering { front: 2.0, back: 4.0, side: 1.2, base: 14.0 };
+const STEER_SPIN: Steering = Steering { front: 2.0, back: 2.0, side: 2.0, base: 16.0 };
+/// a dive goes where it began: the stick only slows it and moves it a little to the side
+const STEER_DIVE: Steering = Steering { front: 0.0, back: 2.0, side: 0.5, base: 40.0 };
+const DIVE_LEAST: f32 = 5.0;
+/// a long jump: the stick slows it down to nearly nothing, speeds it up again or moves it to the side
+const STEER_LONG: Steering = Steering { front: 1.0, back: 2.0, side: 1.0, base: 46.0 };
+const AIR_MAX: f32 = 60.0;
+
+impl Air {
+    fn new(speed: (f32, f32), facing: (f32, f32), steering: Steering) -> Air {
+        let fast = speed.0.hypot(speed.1);
+        let front = if fast > 1.0 { (speed.0 / fast, speed.1 / fast) } else { facing };
+        Air { speed, front, base: fast.max(steering.base), steering }
+    }
+
+    /// one of the game's steps with the stick at `stick`, in the world
+    fn step(&mut self, stick: (f32, f32)) {
+        let side = (self.front.1, -self.front.0);
+        let dot = |a: (f32, f32), b: (f32, f32)| a.0 * b.0 + a.1 * b.1;
+        let (mut ahead, mut across) = (dot(self.speed, self.front), dot(self.speed, side));
+        let (push, slant) = (dot(stick, self.front), dot(stick, side));
+        // against the way he flies it brakes, with it he gets faster
+        ahead = if push * ahead < 0.0 {
+            let braked = ahead + push * self.steering.back;
+            if braked * ahead < 0.0 { 0.0 } else { braked }
+        } else if ahead.abs() < self.base {
+            (ahead + push * self.steering.front).clamp(-self.base, self.base)
+        } else {
+            ahead
+        };
+        if self.steering == STEER_DIVE || self.steering == STEER_LONG {
+            ahead = ahead.max(DIVE_LEAST);
+        }
+        across += slant * self.steering.side;
+        let fast = ahead.hypot(across);
+        let most = if fast > AIR_MAX { AIR_MAX / fast } else { 1.0 };
+        (ahead, across) = (ahead * most, across * most);
+        self.speed = (self.front.0 * ahead + side.0 * across, self.front.1 * ahead + side.1 * across);
+    }
+}
+
+/// where the stick points in the world, seen through the game's camera, and how far it's pushed
+fn stick(system: &mut System) -> Option<(f32, f32)> {
+    let input = system.services.hid.input;
+    let push = input.circle_x.hypot(input.circle_y);
+    if push < 0.15 {
+        return Some((0.0, 0.0));
+    }
+    let most = push.max(1.0);
+    let (x, y) = (input.circle_x / most, input.circle_y / most);
+    let actor = actor(system)?;
+    let (x_, z_) = crate::freecam::looking(system, actor)?;
+    Some((x_ * y - z_ * x, z_ * y + x_ * x))
+}
+
+/// whether the stick is anywhere but the middle
+fn pushed(system: &System) -> bool {
+    let input = system.services.hid.input;
+    input.circle_x.hypot(input.circle_y) > 0.3
+}
+
+/// a jump with Odyssey's own rise and gravity, instead of the game's
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Leap {
+    rise: f32,
+    gravity: f32,
+    /// speed over the ground at the start, and what it may grow to with the stick held (a step at a time)
+    speed: f32,
+    top: f32,
+    /// steps it goes on rising as fast while the jump button is down
+    hold: u32,
+}
+
+const LONG_JUMP: Leap = Leap { rise: 24.6, gravity: 1.92, speed: 28.0, top: 46.0, hold: 0 };
+const BACKFLIP: Leap = Leap { rise: 64.0, gravity: 4.0, speed: 10.0, top: 18.0, hold: 0 };
+const SIDE_FLIP: Leap = Leap { rise: 64.0, gravity: 4.0, speed: 18.0, top: 18.0, hold: 0 };
+const WALL_JUMP: Leap = Leap { rise: 46.0, gravity: 3.8, speed: 17.2, top: 17.2, hold: 0 };
+/// a little over the backflip
+const POUND_JUMP: Leap = Leap { rise: 80.0, gravity: 6.0, speed: 0.0, top: 12.0, hold: 0 };
+
+/// the third jump in a row, over himself
+const THIRD_JUMP: Leap = Leap { rise: 50.0, gravity: 4.0, speed: 0.0, top: 28.0, hold: 4 };
+/// off Cappy, in the air and when he runs into him on the ground
+const CAP_JUMP: Leap = Leap { rise: 44.0, gravity: 4.0, speed: 0.0, top: 32.0, hold: 0 };
+const CAP_JUMP_GROUND: Leap = Leap { rise: 64.0, gravity: 4.0, speed: 0.0, top: 48.0, hold: 0 };
+/// a jump just as Cappy comes back, on the ground or once in the air, and the steps after it in which it counts
+const CATCH_JUMP: Leap = Leap { rise: 44.0, gravity: 5.2, speed: 0.0, top: 28.0, hold: 4 };
+const CATCH_STEPS: u32 = 5;
+/// throwing in the air keeps him up for a moment
+const AIR_THROW: Leap = Leap { rise: 12.0, gravity: 1.2, speed: 0.0, top: 14.0, hold: 0 };
+const THROW_STEPS: u32 = 12;
+/// out of a ground pound, head first and down on the belly; then what he loses a step sliding, and the speed he gets up at
+const DIVE: Leap = Leap { rise: 56.0, gravity: 8.0, speed: 40.0, top: 40.0, hold: 0 };
+/// jumping out of a spin: high and slow to come down, and the drop when he crouches in it
+const SPIN_JUMP: Leap = Leap { rise: 40.0, gravity: 1.6, speed: 0.0, top: 16.0, hold: 0 };
+const SPIN_FALL: Leap = Leap { rise: -76.0, gravity: 3.0, speed: 0.0, top: 6.0, hold: 0 };
+/// down a wall: what it gains a step, and the most
+const WALL_SLIDE: (f32, f32) = (2.0, 20.0);
+const FALL_CAP: f32 = -70.0;
+const SPIN_FALL_CAP: f32 = -82.0;
+/// steps a spin lasts once the stick went round, and how near Cappy circles in a spin throw
+const SPIN_STEPS: u32 = 45;
+const SPIN_SPEED: f32 = 16.0;
+/// how far from Mario Cappy is in each step of a spin throw and how far round in degrees, off a film of Odyssey: out, back
+/// past him, and then round him wider and wider
+const SPIN_WAY: [(f32, f32); 16] = [
+    (219.0, 0.0),
+    (340.0, 9.0),
+    (449.0, 16.0),
+    (520.0, 26.0),
+    (535.0, 37.0),
+    (470.0, 49.0),
+    (338.0, 60.0),
+    (134.0, 93.0),
+    (76.0, 178.0),
+    (101.0, 211.0),
+    (124.0, 249.0),
+    (135.0, 277.0),
+    (139.0, 312.0),
+    (137.0, 348.0),
+    (127.0, 391.0),
+    (135.0, 437.0),
+];
+/// what a step after those adds, the widest, and how many steps it all takes
+const SPIN_ROUND: f32 = 37.4;
+const SPIN_WIDER: f32 = 11.2;
+const SPIN_WIDEST: f32 = 405.0;
+const SPIN_TIME: usize = 54;
+/// steps Mario turns in it
+const SPIN_SWING: u32 = 24;
+/// how far up Cappy flies and how far low over the ground; how fast he goes after an enemy and from how near
+const UP_THROW: f32 = 420.0;
+const LOW_THROW: f32 = 900.0;
+const HOMING: f32 = 70.0;
+/// and once Mario bounced off him
+const HURRY: f32 = 210.0;
+const HOMING_REACH: f32 = 1100.0;
+/// a press this many frames early still counts
+const EARLY: u32 = 8;
+const CROUCH: PadState = PadState::L.union(PadState::R).union(PadState::ZL).union(PadState::ZR);
+/// steps after turning back on the run in which a jump is a side flip
+const FLIP_STEPS: u32 = 10;
+/// off again after turning back: the speed he starts with, what he gains a step, and for how long
+const TURN_RUN: f32 = 14.0;
+const TURN_GAIN: f32 = 2.4;
+const TURN_STEPS: u32 = 15;
+/// moves of the game's, from the player's object to their nodes in its graph of them: falling and rolling
+const FALL: u32 = 0x9C8;
+const HIP_DROP: u32 = 0xDEC;
+const ROLL: u32 = 0xFE4;
+const WALL_HIT: u32 = 0x1264;
+const MOVE: u32 = 0x878;
+const SWIM: u32 = 0x1394;
+/// speed of a roll at first and after another press, what it loses a step, and how it ends
+const ROLL_SPEED: f32 = 40.0;
+const ROLL_BOOST: f32 = 60.0;
+/// how long it goes on w/o crouch held
+const ROLL_STEPS: u32 = 23;
+const ROLL_KEEP: f32 = 0.995;
+const UNROLL: f32 = 0.95 * 0.95;
+const ROLL_MIN: f32 = 34.0;
+/// downhill it gains, up to a slope of 30 degrees, and uphill it loses half as much
+const ROLL_HILL: f32 = 2.4;
+const ROLL_MAX: f32 = 70.0;
+const NODES: u32 = 0x003C_C3F8;
+/// the power-up whose attack throws something that comes back
+const BOOMERANG: u32 = 4;
+/// steps of Cappy's flight for which Mario has it
+const LENT: u32 = 3;
+/// from the speed block to the power-up Mario attacks with
+const FIGURE: u32 = 0x9C;
+/// the last of them
+const SUITS: u32 = 6;
+/// from the player's object to its on-the-ground byte
+const GROUND: u32 = 0x4B0;
+/// how many steps Cappy may be held out there, and how near Mario must come to bounce off (sideways, under and over his feet)
+const HOLD_STEPS: u32 = 62;
+/// how far behind Mario Cappy is once he rolled over him
+const UNDER: f32 = 110.0;
+/// how much nearer the game takes him in a step
+const CREEP: f32 = 40.0;
+/// a throw pressed this many frames before he's back counts
+const WANTS: u32 = 13;
+/// steps after a pound in which a roll out of it goes off fast
+const POUND_ROLL: u32 = 12;
+/// where the game keeps the place a boomerang was at a step before
+const LAST_AT: u32 = 0x1F0;
+/// its speed, from the place it is at
+const SPEED: u32 = 0x28;
+const REACH: (f32, f32, f32) = (110.0, -140.0, 60.0);
+
+/// from the player's object to its count of steps
+const COUNT: u32 = 0xEC;
+/// frames without a step of the game after which it's in a scene of its own
+const SCENE: u32 = 8;
+
+/// Cappy on his way, thrown the way the game throws a boomerang
+#[derive(Debug, Clone, Default)]
+struct Cap {
+    /// Mario bounced off him: he hurries back
+    quick: bool,
+    /// the power-up Mario really has, to put back
+    own: u32,
+    steps: u32,
+    last: [f32; 3],
+    /// he reached the far end, where a boomerang stops for a moment, and the steps he has been held there
+    turned: bool,
+    held: u32,
+    /// thrown in a spin: he goes round Mario
+    round: bool,
+    /// which way round, and the angle he starts from
+    wise: f32,
+    from: Option<f32>,
+    /// thrown up or low over the ground, from where and which way
+    path: Option<(bool, [f32; 3], (f32, f32))>,
+    /// he needs showing the way home
+    home: bool,
+    /// the enemy he was sent after, the game's object
+    after: Option<u32>,
+    /// he left the hand, and the steps since
+    flew: bool,
+    flying: u32,
+}
+
+/// the leap that starts when the game goes from one move to another, both by the names of their animations
+fn leap(from: &str, to: &str) -> Option<Leap> {
+    match to {
+        _ if from == "HipDropLand" && to.starts_with("Jump") => Some(POUND_JUMP),
+        "JumpBroad" => Some(LONG_JUMP),
+        "JumpBack" | "JumpBackHigh" => Some(BACKFLIP),
+        "JumpTurn" => Some(SIDE_FLIP),
+        "WallJump" => Some(WALL_JUMP),
+        _ => None,
+    }
+}
+
+/// what of Odyssey's can be had or left on its own
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Extras {
+    /// Y or X throws Cappy
+    pub cappy: bool,
+    /// rolling and pounding into a pipe goes in quicker
+    pub pipes: bool,
+    /// Odyssey's sounds for Odyssey's moves, from the player's own files
+    pub sounds: bool,
+    /// Cappy goes w/ every power-up: X throws him then, Y stays the power-up's own
+    pub suits: bool,
+    /// Cappy picks up coins and items
+    pub collects: bool,
+}
+
+impl Default for Extras {
+    fn default() -> Self {
+        Extras { cappy: true, pipes: false, sounds: false, suits: false, collects: true }
+    }
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct Odyssey {
+    pub enabled: bool,
+    pub extras: Extras,
+    last: [u32; 6],
+    grounded: bool,
+    since_landing: u32,
+    jump: usize,
+    /// the speed the game started this jump with, 0 when not rising from a jump
+    /// running speed built up so far
+    run: f32,
+    /// the move the game is in, by its animation's name
+    name: String,
+    /// the leap going on, how fast it rises now and its speed over the ground
+    leap: Option<(Leap, f32, f32)>,
+    cap: Option<Cap>,
+    /// sensors that don't feel him for now, whose they are and how far they feel
+    numb: Vec<(u32, u32, u32)>,
+    hat: crate::cappy::Hat,
+    pipes: crate::pipes::Pipes,
+    ledge: crate::ledge::Ledge,
+    swim: crate::swim::Swim,
+    /// the jump button does nothing until it's let go, after a throw out of a roll
+    hush: bool,
+    /// which way round the stick went last
+    wise: f32,
+    /// how fast he slides down a wall
+    slide: f32,
+    /// the game takes no throw in a roll: pictures until it gets the button once more, out of it
+    late: u32,
+    /// Odyssey's sounds: the list, what Mario and his arm are doing, and the game's own that are silent
+    book: Option<std::sync::Arc<crate::sounds::Book>>,
+    moves: crate::sounds::Moves,
+    arm: crate::sounds::Moves,
+    quiet: crate::sounds::Quiet,
+    threw: &'static str,
+    /// Mario has a power-up w/ something on the buttons itself, and Cappy goes w/ it: he has X to himself
+    suited: bool,
+    out: bool,
+    heard: (u32, String, bool, &'static str),
+    /// diving or sliding after a dive
+    dive: bool,
+    /// steps left of a spin, and how far the stick has gone round so far (its angle a frame ago, the turn, frames since it moved)
+    spin: u32,
+    stick: Option<(f32, f32, u32)>,
+    drill: bool,
+    /// steps left in which a jump out of its landing goes as high as one at full speed
+    drilled: u32,
+    /// which way he ran, and steps left in which a jump is a side flip after turning back
+    way: (f32, f32),
+    flip: u32,
+    /// he slides to a stop before he turns back
+    skid: bool,
+    /// who plays, for which of the game's objects this was asked, and whether it's Luigi
+    who: (u32, bool),
+    /// a roll got faster, for the sound of it
+    boosted: bool,
+    /// how fast he went up or down a step ago, for the splash
+    fell: f32,
+    /// the shown jump is over, the game's is still going
+    over: bool,
+    /// steps since he turned back, he's quicker off then
+    turned: u32,
+    /// the speed of a roll and its steps so far
+    roll: Option<(f32, u32)>,
+    /// a roll is over and he slows down from it
+    unroll: bool,
+    /// crouch was pressed or held in a dive: the game doesn't see it until it's let go or he lands, Odyssey has no pound there
+    veil: bool,
+    /// which of the long jumps in a row this is, and where and which way he jumped last
+    broad: usize,
+    /// the last jump was one of them
+    broadly: bool,
+    /// steps he has stood with the stick pushed
+    deaf: u32,
+    leapt_from: [f32; 4],
+    /// frames since Y or X was pressed
+    since_press: u32,
+    /// frames left in which a throw asked for with Cappy still out counts, and steps left to roll out of a pound
+    wanted: u32,
+    pounded: u32,
+    /// frames since a button or a touch that can pause the game
+    since_menu: u32,
+    /// the game's steps since it last stood still
+    stirred: u32,
+    /// one bounce off Cappy until the next landing, one throw in the air and one jump off a catch there
+    bounced: bool,
+    thrown: bool,
+    caught: bool,
+    /// steps since Cappy came back, and frames since the jump button was pressed
+    since_catch: u32,
+    /// steps left in which a landing is one from a triple jump, and those of being proud of it
+    flipped: u32,
+    proud: u32,
+    since_jump: u32,
+    jumping: bool,
+    /// how many of Odyssey's frames the jump button was down the last time
+    pushed_for: u32,
+    /// it was pressed right after a catch
+    catching: bool,
+    /// frames since a crouch button was pressed, and whether one is down
+    since_crouch: u32,
+    crouching: bool,
+    /// how he moves over the ground in the air
+    air: Option<Air>,
+    /// steps of the leap so far
+    leapt: u32,
+    /// how far he is under where the leap has him, made up over the next steps
+    owed: f32,
+    /// steps left of the throw's own swing
+    swing: u32,
+    /// the game's own throw animations while Odyssey's are in their place, to put back
+    lent: Vec<(u32, u32, u32)>,
+    /// a page of the game's memory for names handed to it, and the animation shown over the game's own
+    page: u32,
+    shown: &'static str,
+    poses: crate::poses::Poses,
+    pub clips: Vec<crate::poses::Clip>,
+    /// the player's own Odyssey files, when the moves are to look like there
+    pub real: Option<std::sync::Arc<crate::smo::Smo>>,
+    /// read once, for switching back and forth
+    files: Option<(std::path::PathBuf, std::sync::Arc<crate::smo::Smo>)>,
+    /// its animations on this skeleton, and where they took the place of the game's
+    real_clips: Vec<crate::poses::Clip>,
+    swaps: crate::poses::Swaps,
+    /// for looking at animations: from which frame which one
+    pub tries: Vec<(u32, &'static str)>,
+    frame: u32,
+    /// the game's count of the player's steps, and frames since it last went on: it stands still in menus
+    count: u32,
+    idle: u32,
+    /// which of Y and X were down a frame ago: one can hold Cappy while the other dives
+    pressed: PadState,
+}
+
+impl Odyssey {
+    /// from the start, but what it made in the game's memory stays
+    fn fresh(self) -> Odyssey {
+        Odyssey { enabled: self.enabled, extras: self.extras, numb: self.numb, hat: self.hat, page: self.page, poses: self.poses, clips: self.clips, tries: self.tries, real: self.real, files: self.files, real_clips: self.real_clips, swaps: self.swaps, book: self.book, quiet: self.quiet, ..Default::default() }
+    }
+}
+
+impl Odyssey {
+    /// the game takes Mario into a pipe only with crouch held, a ground pound over one does it here
+    pub fn held(&self) -> PadState {
+        let throws = if self.enabled && (1..=4).contains(&self.late) { PadState::Y } else { PadState::empty() };
+        throws | if self.enabled && self.pipes.crouch() { PadState::L } else { PadState::empty() }
+    }
+
+    /// up and down on the D-pad aim Cappy in a level, the game would switch its 3D view with them; menus still get them
+    pub fn hidden(&self, down: PadState) -> PadState {
+        let aims = if self.enabled && self.idle < 4 { PadState::UP | PadState::DOWN } else { PadState::empty() };
+        // throwing and jumping at once in a roll only throws
+        let cancels = self.name == "Rolling" && self.extras.cappy && down.intersects(PadState::Y | PadState::X);
+        let jumps = if self.enabled && self.idle < 4 && (self.hush || cancels) { PadState::A | PadState::B } else { PadState::empty() };
+        let throws = if self.enabled && self.late > 0 { PadState::Y | PadState::X } else if self.enabled && self.suited && self.cap.is_none() && self.idle < 4 { PadState::X } else { PadState::empty() };
+        let crouch = if self.enabled && self.veil && self.idle < 4 { CROUCH } else { PadState::empty() };
+        aims | jumps | throws | crouch | if self.hangs() { crate::ledge::HIDDEN } else { PadState::empty() }
+    }
+
+    /// turning back out of a run he comes to a stop first, the game would stop him dead
+    pub fn skids(&self) -> bool {
+        self.enabled && self.skid && self.idle < 4
+    }
+
+    /// in a dive and a long jump the stick moves him a little, but he never turns to it
+    pub fn flies_on(&self) -> bool {
+        self.enabled && self.idle < 4 && self.air.as_ref().is_some_and(|air| air.steering == STEER_DIVE || air.steering == STEER_LONG)
+    }
+
+    /// Mario holds on to an edge: the stick and the buttons are for that. Not while the game's paused
+    pub fn hangs(&self) -> bool {
+        self.enabled && self.ledge.holds() && self.idle < 4
+    }
+}
+
+/// how Mario moves in Super Mario 3D Land
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Moves {
+    /// as the game has it
+    #[default]
+    Game,
+    /// like in Super Mario Odyssey, w/ animations made for this
+    Style,
+    /// like in Super Mario Odyssey, w/ the animations and the Cappy of the player's own copy
+    Files,
+}
+
+/// whether these are made for the running game: the European Super Mario 3D Land, whose memory they know
+pub fn fits(system: &System) -> bool {
+    system.kernel.program_id == 0x0004_0000_0005_3F00
+}
+
+/// changes how Mario moves, any time, also in the middle of a jump. `folder` has the player's Odyssey files, without them
+/// or when something is wrong w/ them `Files` is `Style`, and the error says what's wrong
+pub fn set(system: &mut System, moves: Moves, folder: Option<&std::path::Path>) -> Result<(), String> {
+    let moves = if fits(system) { moves } else { Moves::Game };
+    let mut result = Ok(());
+    let real = if moves == Moves::Files {
+        let kept = system.odyssey.files.clone().filter(|(from, _)| Some(from.as_path()) == folder);
+        match kept.map(Ok).or_else(|| folder.map(|folder| crate::smo::Smo::open(folder).map(|smo| (folder.to_owned(), std::sync::Arc::new(smo))))) {
+            Some(Ok((from, smo))) => {
+                system.odyssey.files = Some((from, smo.clone()));
+                Some(smo)
+            }
+            Some(Err(error)) => {
+                result = Err(error);
+                None
+            }
+            None => {
+                result = Err("no folder with Odyssey's files is set".into());
+                None
+            }
+        }
+    } else {
+        None
+    };
+    system.odyssey.enabled = moves != Moves::Game;
+    system.odyssey.real = real;
+    result
+}
+
+/// what a saved state has to know to go on from: where things of these are in the game's memory. Empty when there are none
+pub(crate) fn words(system: &System) -> Vec<u32> {
+    let (state, camera) = (&system.odyssey, &system.freecam);
+    let taken = camera.taken.unwrap_or_default();
+    let mut words = vec![state.page, u32::from(!state.shown.is_empty()), state.cap.as_ref().map_or(0, |cap| cap.own + 1), state.poses.memory, camera.room, taken.0, taken.1, state.swaps.memory, state.swaps.room];
+    words.extend(state.hat.words());
+    words.extend(state.swaps.list.iter().flat_map(|one| [one.0, one.1, one.2]));
+    if words.iter().all(|&word| word == 0) { Vec::new() } else { words }
+}
+
+/// goes on from a loaded state's words, w/ what the player has set now. A state without any starts from nothing
+pub(crate) fn from_words(system: &mut System, words: &[u32]) {
+    let old = std::mem::take(&mut system.odyssey);
+    let mut state = Odyssey { enabled: old.enabled, extras: old.extras, real: old.real, files: old.files, tries: old.tries, book: old.book, ..Default::default() };
+    system.mixer.silence();
+    if fits(system) {
+        crate::sounds::loaded(system);
+    }
+    let mut camera = (0, None);
+    if let Some((head, rest)) = words.split_first_chunk::<9>() {
+        if let Some((hat, list)) = rest.split_first_chunk::<12>() {
+            state.page = head[0];
+            // whatever it was, it isn't what is shown next, so it ends
+            state.shown = if head[1] != 0 { "loaded" } else { "" };
+            state.cap = (head[2] != 0).then(|| Cap { own: head[2] - 1, held: HOLD_STEPS, ..Default::default() });
+            state.poses.memory = head[3];
+            camera = (head[4], (head[5] != 0).then_some((head[5], head[6])));
+            state.swaps.memory = head[7];
+            state.swaps.room = head[8];
+            state.hat = crate::cappy::Hat::from_words(hat);
+            state.swaps.list = list.chunks_exact(3).map(|one| (one[0], one[1], one[2])).collect();
+        }
+    }
+    system.odyssey = state;
+    crate::freecam::loaded(system, camera.0, camera.1);
+}
+
+/// how one of Odyssey's animations goes into 3D Land: as long as the game's own (it waits for the end of some), or as long
+/// as in Odyssey, or so many times round within the game's length
+enum Long {
+    Own,
+    Odyssey,
+    Rounds(f32),
+}
+
+/// the game's animations and what they're called in Odyssey
+const REAL: [(&str, &str, Long); 82] = [
+    ("LuigiWait", "Wait", Long::Own),
+    ("LuigiRun", "Run", Long::Own),
+    ("LuigiDash", "Run", Long::Own),
+    ("Wait", "Wait", Long::Own),
+    ("Walk", "Walk", Long::Own),
+    ("WalkSoft", "WalkSoft", Long::Own),
+    ("Run", "Run", Long::Own),
+    ("Dash", "Run", Long::Own),
+    ("Turn", "Turn", Long::Own),
+    ("Push", "Push", Long::Own),
+    ("Jump", "Jump", Long::Odyssey),
+    ("JumpReverse", "JumpReverse", Long::Odyssey),
+    ("Jump2", "Jump2", Long::Odyssey),
+    ("Jump2Reverse", "Jump2", Long::Odyssey),
+    ("Jump3", "Jump3", Long::Odyssey),
+    ("Jump3Reverse", "Jump3", Long::Odyssey),
+    ("JumpBack", "JumpBack", Long::Odyssey),
+    ("JumpTurn", "JumpTurn", Long::Odyssey),
+    ("JumpBroad", "JumpBroad", Long::Own),
+    ("Fall", "Fall", Long::Own),
+    ("Land", "Land", Long::Own),
+    ("LandTurn", "LandTurn", Long::Own),
+    ("LandRolling", "LandRolling", Long::Own),
+    ("SquatLand", "SquatLand", Long::Own),
+    ("SquatStart", "SquatStart", Long::Own),
+    ("SquatEnd", "SquatEnd", Long::Own),
+    ("SquatWait", "SquatWait", Long::Odyssey),
+    ("SquatWalk", "SquatWalk", Long::Own),
+    ("Rolling", "Rolling", Long::Rounds(5.0)),
+    ("HipDropStart", "HipDropStart", Long::Own),
+    ("HipDrop", "HipDrop", Long::Own),
+    ("HipDropLand", "HipDropLand", Long::Own),
+    ("WallKeep", "WallKeep", Long::Own),
+    ("WallKeepReverse", "WallKeepReverse", Long::Own),
+    ("WallSlideL", "WallSlideL", Long::Odyssey),
+    ("WallSlideR", "WallSlideR", Long::Odyssey),
+    ("WallJump", "WallJump", Long::Odyssey),
+    ("SwimWait", "SwimWait", Long::Own),
+    ("SwimWalk", "SwimWalk", Long::Own),
+    ("SwimStand", "SwimStand", Long::Own),
+    ("SwimStandWait", "SwimStandWait", Long::Own),
+    ("SwimStandMove", "SwimStandMove", Long::Own),
+    ("SwimDive", "SwimDive", Long::Own),
+    ("SwimLand", "SwimLand", Long::Own),
+    ("SwimHipDropStart", "SwimHipDropStart", Long::Own),
+    ("SwimHipDrop", "SwimHipDrop", Long::Own),
+    ("SwimHipDropLand", "SwimHipDropLand", Long::Own),
+    ("SwimSquat", "SwimSquat", Long::Own),
+    ("SwimSquatWalk", "SwimSquatWalk", Long::Own),
+    ("SwimTrample", "SwimTrample", Long::Own),
+    ("SwimTrampoline", "SwimTrampoline", Long::Own),
+    ("TrampleJump", "Jump", Long::Odyssey),
+    ("TrampleJumpBack", "Jump", Long::Odyssey),
+    ("DieOver", "Dead", Long::Own),
+    ("SwimDieOver", "SwimDieOver", Long::Own),
+    ("SwimStandSurface", "SwimStandSurface", Long::Own),
+    ("DokanIn", "DokanIn", Long::Own),
+    ("DokanOut", "DokanOut", Long::Own),
+    ("DokanJump", "DokanJump", Long::Own),
+    ("DokanReady", "DokanReady", Long::Own),
+    ("DokanSideIn", "DokanSideIn", Long::Own),
+    ("DokanSideOut", "DokanSideOut", Long::Own),
+    ("DoorIn", "DoorIn", Long::Own),
+    ("DoorOut", "DoorOut", Long::Own),
+    ("Kick", "Kick", Long::Own),
+    ("LandStiffen", "LandStiffen", Long::Own),
+    ("TurnPoint", "TurnPoint", Long::Own),
+    ("TreeWait", "PoleWait", Long::Own),
+    ("TreeTurn", "PoleTurn", Long::Own),
+    ("TreeHandStandStart", "PoleHandStandStart", Long::Own),
+    ("TreeHandStandWait", "PoleHandStandWait", Long::Own),
+    ("TreeHandStandTurn", "PoleHandStandTurn", Long::Own),
+    ("TreeHandStandEnd", "PoleHandStandEnd", Long::Own),
+    ("TreeHandStandJump", "PoleHandStandJump", Long::Own),
+    ("SquarePoleWait", "PoleWait", Long::Own),
+    ("SquarePoleClimb", "PoleClimb", Long::Own),
+    ("SquarePoleFall", "PoleFall", Long::Own),
+    ("SquarePoleTurnL", "PoleTurn", Long::Own),
+    ("SquarePoleTurnR", "PoleTurn", Long::Own),
+    ("RollingAir", "Rolling", Long::Rounds(3.0)),
+    ("RollingAirShort", "Rolling", Long::Rounds(2.0)),
+    ("RollingShort", "Rolling", Long::Rounds(2.0)),
+];
+
+/// steps after landing out of a spin's pound in which a jump goes higher
+const DRILL_STEPS: u32 = 10;
+/// steps on the ground after which the next long jump is a first one again
+const BROAD_STEPS: u32 = 8;
+/// the clips here that have a real one
+const SHOWN: [(&str, &str, bool); 38] = [
+    ("Broad2", "JumpBroad2", false),
+    ("Broad3", "JumpBroad3", false),
+    ("BounceAir", "Jump", false),
+    ("Proud", "LandJump3", false),
+    ("ThrowSwim", "SwimSpinCapStart", false),
+    ("CatchCap", "CatchCap", false),
+    ("Skid", "Brake", false),
+    ("SkidTurn", "Turn", false),
+    ("ThrowSpinL", "SpinCapStartDoubleLeft", false),
+    ("ThrowSpinR", "SpinCapStartDoubleRight", false),
+    ("SpinOutL", "SpinCapStartDoubleLeft", false),
+    ("SpinOutR", "SpinCapStartDoubleRight", false),
+    ("SpinR", "SpinGroundR", true),
+    ("SpinFallR", "SpinJumpDownFallR", true),
+    ("ThrowRoll", "SpinCapStartRolling", false),
+    ("RollStart", "RollingStart", false),
+    ("SwimDash", "SwimHeadSlidingStart", false),
+    ("LedgeJump", "WallCatchEndJump", false),
+    ("LedgeGrab", "WallCatchStart", false),
+    ("LedgeHang", "WallCatch", true),
+    ("LedgeLeft", "WallCatchMoveL", true),
+    ("LedgeRight", "WallCatchMoveR", true),
+    ("LedgeUp", "WallCatchEndFast", false),
+    ("Throw", "SpinCapStart", false),
+    ("ThrowLeft", "SpinCapStartLeft", false),
+    ("ThrowRight", "SpinCapStartRight", false),
+    ("ThrowAir", "SpinCapAirStart", false),
+    ("ThrowUp", "SpinCapStartDoubleUp", false),
+    ("ThrowDown", "SpinCapStartDoubleDown", false),
+    ("Slide", "HeadSliding", true),
+    ("PoundJump", "JumpHipDrop", false),
+    ("Catch", "JumpCapCatchCommon", false),
+    ("SpinFall", "SpinJumpDownFallL", true),
+    ("Dive", "HeadSlidingStart", false),
+    ("Spin", "SpinGroundL", true),
+    ("SpinJump", "SpinJumpLoop", true),
+    ("Flip", "Jump3", false),
+    ("Bounce", "JumpCapLeapFrog", false),
+];
+
+/// Odyssey's own animations in place of the game's, in every model the player can change into
+fn real(system: &mut System, state: &mut Odyssey, animator: u32) {
+    let Some(smo) = state.real.clone() else { return };
+    let mut models = vec![system.memory.read32(animator + 4)];
+    if let Some(suits) = pointer(system, animator + 8) {
+        models.extend((0..8).filter_map(|suit| pointer(system, suits + suit * 4 + 0x10)));
+    }
+    if state.real_clips.is_empty() {
+        let Some(actor) = actor(system) else { return };
+        let Some(joints) = crate::cappy::joints(system, actor) else {
+            log::warn!("odyssey: this model's skeleton can't be read");
+            state.real = None;
+            return;
+        };
+        for (name, there, long) in &REAL {
+            let Some((own, looped)) = models.iter().find_map(|&model| crate::poses::length(system, model, name)) else { continue };
+            let (frames, rounds) = match long {
+                Long::Own => (Some(own), 1.0),
+                Long::Odyssey => (None, 1.0),
+                Long::Rounds(rounds) => (Some(own), *rounds),
+            };
+            state.real_clips.extend(smo.clip(there, name, &joints, frames, rounds, looped));
+        }
+        let mut clips: Vec<_> = SHOWN.iter().filter_map(|(name, there, looped)| smo.clip(there, name, &joints, matches!(*name, "LedgeLeft" | "LedgeRight").then_some(5.0), 1.0, *looped)).collect();
+        clips.extend(crate::poses::parse(include_str!("poses.txt")));
+        state.clips = clips;
+    }
+    let clips = std::mem::take(&mut state.real_clips);
+    state.swaps.on(system, &models, &clips);
+    state.real_clips = clips;
+}
+
+/// from the animator to how far his feet are in their round: the frame, how many there are, and how many go by in a step
+const FEET: u32 = 0xBC;
+
+/// how many of 60 frames of a round of walking Odyssey plays in one of its own: 1 up to a speed of 6 of its frames, 3.5 at a
+/// run (14), and a bit more when he's faster than that
+fn round(speed: f32) -> f32 {
+    let speed = speed / 2.0;
+    if speed < 14.0 { 1.0 + 2.5 * ((speed - 6.0) / 8.0).max(0.0) } else { 3.5 + 0.5 * ((speed - 14.0) / 12.0).min(1.0) }
+}
+
+/// his legs go as fast as Odyssey's for how fast he is; the game has its own idea, half as fast again at a run. Every body mixes
+/// five animations (slow to fast) that each count for themselves and add the game's in its next step, so what's too much is
+/// taken off here
+fn stride(system: &mut System, animator: u32, speed: f32) {
+    if system.memory.mapping_at(animator + FEET + 8).is_none() {
+        return;
+    }
+    let read = |system: &mut System, at: u32| f32::from_bits(system.memory.read32(at));
+    let [frame, long, by] = [0, 4, 8].map(|o| read(system, animator + FEET + o));
+    if !(5.0..=120.0).contains(&long) || !(0.0..=long).contains(&frame) || !(0.05..=long / 2.0).contains(&by) {
+        return;
+    }
+    let mine = round(speed) * long / 30.0;
+    // the part of a round that's too much
+    let much = (by - mine) / long;
+    let back = |system: &mut System, at: u32, long: f32| {
+        let now = read(system, at) - much * long;
+        system.memory.write32(at, now.rem_euclid(long).to_bits());
+    };
+    back(system, animator + FEET, long);
+    let mut moved = 0;
+    for model in models(system, animator) {
+        let Some(layers) = pointer(system, model + 0x28).and_then(|at| pointer(system, at + 0x30)).and_then(|at| pointer(system, at + 0x14)) else { continue };
+        for layer in (0x44..0x58).step_by(4) {
+            let Some(at) = pointer(system, layers + layer) else { continue };
+            if system.memory.mapping_at(at + 0x4C).is_none() || system.memory.read32(at + 0x30) != COUNTER {
+                continue;
+            }
+            let (long, its) = (read(system, at + 0x48), read(system, at + 0x40));
+            // only those in step with him
+            if !(5.0..=120.0).contains(&long) || (its / long - by / (read(system, animator + FEET + 4))).abs() > 0.002 {
+                continue;
+            }
+            back(system, at + 0x38, long);
+            moved += 1;
+        }
+    }
+    log::trace!("odyssey: feet {frame:.1} of {long}, {by:.2} a step, {mine:.2} at {speed:.1}, {moved} counters");
+}
+
+/// what the game's counter of an animation's frames begins with
+const COUNTER: u32 = 0x3D_91E8;
+
+/// where the player's speed block, the on-the-ground byte and the animation's name are now, None outside levels
+pub(crate) fn player(system: &mut System) -> Option<(u32, u32, u32)> {
+    let application = pointer(system, APPLICATION)?;
+    let actor = pointer(system, application + 0x5C)?;
+    let player = pointer(system, actor + 0x74)?;
+    let speed = pointer(system, player)?;
+    system.memory.mapping_at(speed + 0x2C)?;
+    system.memory.mapping_at(player + GROUND)?;
+    let animator = pointer(system, player + 0x1CC)?;
+    system.memory.mapping_at(animator + 0x58)?;
+    Some((speed, player + GROUND, animator + 0x38))
+}
+
+/// the name of the animation there; Luigi stands and runs in his own way w/ names of its own, the moves are the same
+pub(crate) fn called(system: &mut System, at: u32) -> String {
+    let name: String = (0..32).map(|i| system.memory.read8(at + i)).take_while(|&c| c != 0).map(char::from).collect();
+    name.strip_prefix("Luigi").map(str::to_owned).unwrap_or(name)
+}
+
+pub(crate) fn pointer(system: &mut System, at: u32) -> Option<u32> {
+    system.memory.mapping_at(at)?;
+    let to = system.memory.read32(at);
+    (to & 3 == 0 && system.memory.mapping_at(to).is_some()).then_some(to)
+}
+
+/// once a frame, after the game's own
+pub fn run(system: &mut System) {
+    act(system);
+    hear(system);
+    if system.odyssey.cap.is_none() {
+        settle(system);
+    }
+}
+
+/// nothing in the level is left numb
+pub(crate) fn settle(system: &mut System) {
+    let mut numb = std::mem::take(&mut system.odyssey.numb);
+    feel_again(system, &mut numb);
+}
+
+impl Odyssey {
+    /// Mario has the boomerang's suit for a throw, or just gave it back
+    pub(crate) fn borrows(&self) -> bool {
+        self.cap.as_ref().is_some_and(|cap| cap.flying <= LENT + 1)
+    }
+}
+
+/// the sounds of what Mario does now, from the player's copy of Odyssey
+fn hear(system: &mut System) {
+    let mut state = std::mem::take(&mut system.odyssey);
+    let Extras { pipes, sounds, .. } = state.extras;
+    let wanted = state.enabled && state.real.is_some() && (pipes || sounds);
+    let here = player(system).zip(actor(system));
+    if !wanted {
+        state.moves.rest(&mut system.mixer);
+        // w/o Odyssey's sounds only the one for the power-up Mario borrows to throw is too much
+        match here.filter(|_| state.enabled && state.idle <= 3) {
+            Some((_, actor)) => {
+                page(system, &mut state);
+                let borrowed = state.borrows();
+                if state.page != 0 {
+                    state.quiet.set(system, state.page, actor, [false, false, false, false, false, borrowed]);
+                }
+            }
+            None if state.enabled => state.quiet.rest(system),
+            None if fits(system) => state.quiet.set(system, 0, 0, [false; 6]),
+            None => {}
+        }
+        system.odyssey = state;
+        return;
+    }
+    if state.book.is_none() {
+        let list = state.files.as_ref().and_then(|(folder, _)| crate::smo::objects(folder)).ok_or("no folder".to_owned()).and_then(|folder| crate::sounds::Book::open(&folder));
+        // an empty one says nothing, and isn't looked for again
+        state.book = Some(std::sync::Arc::new(list.unwrap_or_else(|error| {
+            log::warn!("sounds: {error}");
+            Default::default()
+        })));
+    }
+    let book = state.book.clone().unwrap_or_default();
+    // no level, a menu or a scene
+    if here.is_none() || state.idle > 3 {
+        let quiet = &state.quiet;
+        quiet.rest(system);
+        // what goes round and round (Cappy in the air) has nobody left to end it: he died, left the level or paused
+        state.moves.rest(&mut system.mixer);
+    }
+    let Some(((block, ..), actor)) = here.filter(|_| state.count != state.heard.0 && !book.is_empty()) else {
+        system.odyssey = state;
+        return;
+    };
+    page(system, &mut state);
+    let page = state.page;
+    // the voice in Odyssey's files is Mario's
+    if state.who.0 != actor {
+        state.who = (actor, crate::sounds::luigi(system));
+        log::debug!("odyssey: {}", if state.who.1 { "Luigi" } else { "Mario" });
+        if log::log_enabled!(log::Level::Trace) {
+            log::trace!("odyssey: effects {:?}", effects(system, actor));
+        }
+    }
+    let luigi = state.who.1;
+    if page != 0 {
+        let borrowed = state.borrows();
+        state.quiet.set(system, page, actor, [sounds, sounds && state.cap.is_some(), true, sounds && !luigi, sounds && !luigi && state.cap.is_some(), borrowed]);
+    }
+    let speed = [0x24, 0x2C].map(|o| f32::from_bits(system.memory.read32(block + o)));
+    let speed = speed[0].hypot(speed[1]) / 2.0;
+    let rise = f32::from_bits(system.memory.read32(block + 0x28));
+    let (_, before, inside, shown) = std::mem::replace(&mut state.heard, (state.count, state.name.clone(), state.pipes.inside(), state.shown));
+    let mixer = &mut system.mixer;
+    if state.pipes.inside() && !inside {
+        crate::sounds::event(mixer, &book, "DokanDirectIn", speed);
+    } else if before == "DokanReady" && state.name != before && state.name.starts_with("Dokan") && !state.pipes.inside() {
+        crate::sounds::event(mixer, &book, "DokanIn", speed);
+    }
+    // the same coming out
+    if state.name != before && ["DokanPlayerOut", "DokanOut", "DokanSideOut"].iter().any(|out| state.name.starts_with(out)) && before != "DokanReady" {
+        crate::sounds::event(mixer, &book, "DokanIn", speed);
+    }
+    if sounds {
+        // the splash, by how fast he came down
+        let swims = [&before, &state.name].map(|name| name.starts_with("Swim"));
+        let fell = std::mem::replace(&mut state.fell, rise);
+        match swims {
+            [false, true] if !before.is_empty() => crate::sounds::event(mixer, &book, if fell < -20.0 { "PlWaterIn" } else { "PlWaterInMedSlow" }, speed),
+            [true, false] if rise > 0.0 => crate::sounds::event(mixer, &book, "PlWaterOut", speed),
+            _ => {}
+        }
+        let action = match (state.shown, state.name.as_str()) {
+            ("Catch", _) => if state.caught { "JumpCapCatchAir" } else { "JumpCapCatch" },
+            ("SpinJump", _) => "StartSpinJumpL",
+            ("" | "loaded", "Rolling") => "RollingStart",
+            ("" | "loaded", "RollingAir" | "RollingAirShort" | "JumpSuperStar" | "JumpNote") => "Jump",
+            ("" | "loaded", "RunEnd") => "Brake",
+            ("" | "loaded", "RopeJump" | "RopeJumpHigh" | "JumpWarpPorter") => "PoleHandStandJump",
+            ("" | "loaded", name) if name.starts_with("JumpTrampoline") => "JumpObjectReaction",
+            ("" | "loaded", name) => REAL.iter().find(|(own, ..)| *own == name).map_or(name, |(_, there, _)| there),
+            (shown, _) => SHOWN.iter().find(|(own, ..)| *own == shown).map_or(shown, |(_, there, _)| there),
+        };
+        let again = state.shown != shown && !state.shown.is_empty() || state.shown.is_empty() && state.name != before;
+        // a jump shown as another ends with that one, it doesn't start over
+        state.over = state.name == before && state.name.starts_with("Jump") && state.shown.is_empty() && (state.over || !shown.is_empty());
+        // what is left of a spin throw has been heard with its beginning
+        if !state.over && !state.shown.starts_with("SpinOut") {
+            state.moves.step(mixer, &book, action, again, speed, !luigi);
+        }
+        let threw = std::mem::take(&mut state.threw);
+        let swing = SHOWN.iter().find(|(own, ..)| *own == threw).map_or("", |(_, there, _)| there);
+        if !swing.is_empty() || state.swing > 0 {
+            state.arm.step(mixer, &book, swing, !swing.is_empty(), speed, !luigi);
+        }
+        if std::mem::take(&mut state.boosted) {
+            crate::sounds::event(mixer, &book, "Accel", speed);
+        }
+        let out = state.cap.as_ref().is_some_and(|cap| cap.flew);
+        if out != state.out {
+            crate::sounds::event(mixer, &book, if out { "Throw" } else { "Catch" }, speed);
+        }
+        state.out = out;
+        // nothing goes on over a pause, a death or the end of a level
+        state.moves.cap(mixer, &book, if !out || state.idle > 6 || ["Die", "Dead", "Goal", "Demo"].iter().any(|own| state.name.contains(own)) { "" } else if state.shown.starts_with("Bounce") { "Trample" } else { "FlyingWait" });
+    }
+    system.odyssey = state;
+}
+
+/// Mario's moves
+fn act(system: &mut System) {
+    if !system.odyssey.enabled || system.odyssey.real.is_none() {
+        let mut swaps = std::mem::take(&mut system.odyssey.swaps);
+        swaps.off(system);
+        system.odyssey.swaps = swaps;
+        if !std::mem::take(&mut system.odyssey.real_clips).is_empty() {
+            system.odyssey.clips = Vec::new();
+        }
+    }
+    if !system.odyssey.enabled {
+        // switched off w/ Cappy out or in a move of these: Mario gets his own power-up, his cap and the game's animation back
+        if system.odyssey.cap.is_some() || !system.odyssey.shown.is_empty() {
+            let mut state = std::mem::take(&mut system.odyssey);
+            show(system, &mut state, "");
+            let place = player(system);
+            // a Cappy who is out comes home first
+            if let (Some((block, ground, _)), Some(cap)) = (place, state.cap.as_mut()) {
+                (cap.round, cap.path, cap.after, cap.held) = (false, None, None, HOLD_STEPS);
+                cap.home |= cap.flying > 0;
+                let count = system.memory.read32(ground - GROUND + COUNT);
+                if count != state.count {
+                    state.count = count;
+                    self::cap(system, &mut state, block, 0.0, false);
+                }
+                if state.cap.is_some() {
+                    system.odyssey = state;
+                    return;
+                }
+            }
+            state.hat.take_off(system);
+            give_back(system, &mut state);
+            show(system, &mut state, "");
+            system.odyssey = state.fresh();
+        }
+        return;
+    }
+    let Some((block, ground, name)) = player(system) else {
+        // the level is over, with Cappy out maybe: the boomerang is one again, the next level draws it from the same place
+        let mut state = std::mem::take(&mut system.odyssey);
+        state.hat.take_off(system);
+        system.odyssey = state.fresh();
+        return;
+    };
+    let mut now = [0u32; 6];
+    for (i, word) in now.iter_mut().enumerate() {
+        *word = system.memory.read32(block + [0, 4, 8, 0x24, 0x28, 0x2C][i]);
+    }
+    let mut state = std::mem::take(&mut system.odyssey);
+    if state.shown == "loaded" {
+        show(system, &mut state, "");
+    }
+    if state.real.is_some() {
+        real(system, &mut state, name - 0x38);
+    }
+    let down = system.services.hid.input.buttons & (PadState::Y | PadState::X);
+    let own = state.cap.as_ref().map_or_else(|| system.memory.read32(block + FIGURE), |cap| cap.own);
+    state.suited = state.extras.cappy && state.extras.suits && (2..=SUITS).contains(&own);
+    let throws = if state.suited { PadState::X } else { PadState::Y | PadState::X };
+    let held = down.intersects(throws);
+    let calls = (down - state.pressed).intersects(throws);
+    let press = !(down - state.pressed).is_empty();
+    let mut threw = false;
+    let jumps = system.services.hid.input.buttons.intersects(PadState::A | PadState::B);
+    state.hush &= jumps;
+    state.late = state.late.saturating_sub(1);
+    let cancels = calls && jumps && state.name == "Rolling";
+    let low = ["Squat", "Rolling", "HipDrop", "SwimHipDrop", "SwimLand", "SwimSquat", "SwimDie", "Pole", "WallHit", "Damage", "Reaction", "Dead"].iter().any(|move_| state.name.starts_with(move_));
+    state.wanted = if calls && state.cap.is_some() && !low && !state.dive { WANTS } else { state.wanted.saturating_sub(1) };
+    let press_ = press;
+    let press = calls || state.wanted > 0 && state.cap.is_none();
+    if press && state.extras.cappy && state.cap.is_none() && (!low || cancels) && !state.dive && state.idle < 3 {
+        let own = system.memory.read32(block + FIGURE);
+        let up = !state.grounded;
+        if (own < 2 || state.suited && !away(system)) && !(up && state.thrown) {
+            if up {
+                // breaks off a long jump, like in Odyssey
+                if state.name == "JumpBroad" {
+                    go(system, ground, FALL);
+                    state.air = None;
+                }
+                // the game lets a boomerang go in the air once, and forgets to allow the next when it's not the suit he lands in
+                if let Some(throws) = pointer(system, ground - GROUND + THROWS_AT).filter(|&throws| system.memory.read32(throws + 0x50) == THROWS_KIND) {
+                    system.memory.write8(throws + MAY_THROW, 1);
+                }
+                state.thrown = true;
+                state.leap = Some((AIR_THROW, AIR_THROW.rise, f32::from_bits(now[3]).hypot(f32::from_bits(now[5])).min(AIR_THROW.top)));
+                state.leapt = 0;
+                show(system, &mut state, "");
+            }
+            state.swing = THROW_STEPS;
+            state.wanted = 0;
+            threw = true;
+            if cancels && go(system, ground, MOVE) {
+                log::debug!("odyssey: throw out of a roll");
+                state.roll = None;
+                state.hush = true;
+                state.late = 8;
+            }
+            system.memory.write32(block + FIGURE, BOOMERANG);
+            let buttons = system.services.hid.input.buttons;
+            let path = (buttons.intersects(PadState::UP | PadState::DOWN) && state.spin == 0).then(|| {
+                let at = [0, 1, 2, 3, 5].map(|i| f32::from_bits(system.memory.read32(block + i * 4)));
+                (buttons.intersects(PadState::UP), [at[0], at[1], at[2]], (at[3], at[4]))
+            });
+            let swing = match path {
+                _ if state.spin > 0 && state.real.is_some() => if state.wise < 0.0 { "ThrowSpinR" } else { "ThrowSpinL" },
+                _ if state.spin > 0 => "",
+                Some((true, ..)) => "ThrowUp",
+                Some((false, ..)) => "ThrowDown",
+                _ if state.name.starts_with("Swim") && state.real.is_some() => "ThrowSwim",
+                _ if up => "ThrowAir",
+                _ if cancels && state.real.is_some() => "ThrowRoll",
+                _ => "Throw",
+            };
+            state.cap = Some(Cap { own, round: state.spin > 0, wise: state.wise, path, ..Default::default() });
+            state.threw = swing;
+            if swing.starts_with("ThrowSpin") {
+                state.spin = 0;
+                state.swing = SPIN_SWING;
+            }
+            if !swing.is_empty() {
+                show(system, &mut state, "");
+                lend(system, &mut state, swing);
+            }
+            if let Some(actor) = actor(system) {
+                let real = state.real.clone();
+                state.hat.put_on(system, actor, real.as_ref().and_then(|real| real.cappy.as_ref()));
+            }
+        }
+    }
+    let press = press_;
+    state.since_press = if press { 0 } else { state.since_press.saturating_add(1) };
+    turn(system, &mut state);
+    // pressed a moment before the pound counts too
+    if threw {
+        state.since_press = 99;
+    }
+    if state.since_press <= EARLY && matches!(state.name.as_str(), "HipDropStart" | "HipDrop") && !state.dive && go(system, ground, FALL) {
+        state.dive = true;
+        state.leap = Some((DIVE, DIVE.rise, DIVE.speed));
+        let front = [3, 5].map(|i| f32::from_bits(system.memory.read32(block + i * 4)));
+        let length = front[0].hypot(front[1]).max(0.01);
+        let front = (front[0] / length, front[1] / length);
+        state.air = Some(Air::new((front.0 * DIVE.speed, front.1 * DIVE.speed), front, STEER_DIVE));
+        state.leapt = 0;
+        state.since_press = 99;
+        show(system, &mut state, "Dive");
+    }
+    // a roll out of a pound, as long as crouch is held
+    if state.since_press <= EARLY && state.pounded > 0 && state.grounded && !state.dive && !state.drill && system.services.hid.input.buttons.intersects(CROUCH) && ["HipDropLand", "Land", "Squat", "Move", "Wait"].iter().any(|own| state.name.starts_with(own)) && go(system, ground, ROLL) {
+        let front = [3, 5].map(|i| f32::from_bits(system.memory.read32(block + i * 4)));
+        let to = stick(system).filter(|to| to.0.hypot(to.1) > 0.3).unwrap_or((front[0], front[1]));
+        let length = to.0.hypot(to.1).max(0.01);
+        log::debug!("odyssey: roll out of a pound");
+        (now[3], now[5]) = ((to.0 / length * ROLL_BOOST).to_bits(), (to.1 / length * ROLL_BOOST).to_bits());
+        system.memory.write32(block + 0x24, now[3]);
+        system.memory.write32(block + 0x2C, now[5]);
+        state.run = ROLL_BOOST;
+        state.roll = Some((ROLL_BOOST, 0));
+        (state.pounded, state.drilled) = (0, 0);
+        state.since_press = 99;
+        state.boosted = true;
+        hop(system, &mut state);
+        puff(system, &state, "DashStart");
+    }
+    state.pressed = down;
+    let jump = system.services.hid.input.buttons.intersects(PadState::A | PadState::B);
+    if jump && !state.jumping {
+        state.catching = state.since_catch <= CATCH_STEPS;
+    }
+    state.since_jump = if jump && !state.jumping { 0 } else { state.since_jump.saturating_add(1) };
+    if jump {
+        state.pushed_for = if state.jumping { state.pushed_for.saturating_add(1) } else { 1 };
+    }
+    state.jumping = jump;
+    let crouch = system.services.hid.input.buttons.intersects(CROUCH);
+    state.since_crouch = if crouch && !state.crouching { 0 } else { state.since_crouch.saturating_add(1) };
+    state.crouching = crouch;
+    state.veil = !state.grounded && (state.dive || state.veil && crouch);
+    if !state.tries.is_empty() {
+        state.frame += 1;
+        if let Some(&(_, name)) = state.tries.iter().rev().find(|(at, _)| state.frame >= *at) {
+            show(system, &mut state, name);
+        }
+    }
+    // Cappy goes by the game's steps, Mario may stand still while he flies
+    let count = system.memory.read32(ground - GROUND + COUNT);
+    let stepped = count != state.count;
+    if stepped {
+        state.pounded = if state.name == "HipDrop" { POUND_ROLL } else { state.pounded.saturating_sub(1) };
+        state.flip = state.flip.saturating_sub(1);
+        state.turned = state.turned.saturating_add(1);
+    }
+    state.count = count;
+    state.idle = if stepped { 0 } else { state.idle.saturating_add(1) };
+    // a text comes up: the game holds him where he is, but not his animation
+    if state.idle == 8 && ["Spin", "SpinR"].contains(&state.shown) {
+        state.spin = 0;
+        show(system, &mut state, "");
+    }
+    let input = system.services.hid.input;
+    let menu = input.buttons.intersects(PadState::START | PadState::SELECT) || input.touch.is_some();
+    state.since_menu = if menu { 0 } else { state.since_menu.saturating_add(1) };
+    if stepped && state.grounded && state.roll.is_none() && ["Move", "Run", "Walk", "Dash"].iter().any(|own| state.name.starts_with(own)) {
+        stride(system, name - 0x38, state.run);
+    }
+    // the game stands still and nobody paused it: a scene, where Mario has his cap on. It's back in the air after
+    state.stirred = if state.idle >= SCENE { 0 } else { state.stirred.saturating_add(u32::from(stepped)) };
+    if state.stirred > 5 {
+        state.hat.away(system, false);
+    } else if state.idle == SCENE && state.since_menu > SCENE + 20 {
+        state.hat.away(system, true);
+    }
+    if stepped {
+        state.since_catch = state.since_catch.saturating_add(1);
+        state.swing = state.swing.saturating_sub(1);
+        if state.swing == 0 {
+            if state.shown.starts_with("SpinOut") {
+                show(system, &mut state, "");
+            }
+            give_back(system, &mut state);
+        }
+    }
+    // at the flagpole everything is the game's: no spin, no dive, no sound goes on, and Cappy is back
+    if called(system, name).starts_with("Goal") {
+        if state.cap.is_some() || !state.shown.is_empty() || !state.lent.is_empty() {
+            log::debug!("odyssey: at the flagpole");
+        }
+        if let Some(cap) = state.cap.as_mut() {
+            (cap.round, cap.path, cap.after, cap.held, cap.home) = (false, None, None, HOLD_STEPS, true);
+        }
+        if stepped && state.cap.is_some() {
+            self::cap(system, &mut state, block, 0.0, false);
+        }
+        give_back(system, &mut state);
+        show(system, &mut state, "");
+        (state.leap, state.air, state.roll) = (None, None, None);
+        (state.dive, state.drill, state.skid, state.unroll, state.veil) = (false, false, false, false, false);
+        (state.spin, state.swing, state.flip) = (0, 0, 0);
+        state.name = called(system, name);
+        state.run = 0.0;
+        state.last = now;
+        system.odyssey = state;
+        return;
+    }
+    if stepped && state.extras.pipes {
+        let name = called(system, name);
+        let at = [now[0], now[1], now[2]].map(f32::from_bits);
+        let mut pipes = std::mem::take(&mut state.pipes);
+        page(system, &mut state);
+        let shows = if state.page != 0 { pipes.step(system, state.page, at, &state.name, &name) } else { None };
+        state.pipes = pipes;
+        if let Some(pose) = shows {
+            show(system, &mut state, pose);
+            state.leap = None;
+            state.dive = false;
+            state.drill = false;
+            state.roll = None;
+            state.name = name;
+            state.last = now;
+            system.odyssey = state;
+            return;
+        }
+        if state.name.starts_with("Dokan") && matches!(state.shown, "HipDrop" | "Rolling") {
+            show(system, &mut state, "");
+        }
+    }
+    if stepped && ledge(system, &mut state, block, ground, name, &mut now) {
+        system.odyssey = state;
+        return;
+    }
+    let out = state.cap.as_ref().is_some_and(|cap| cap.flew);
+    // the game has no ground pound right after a throw in the air, Odyssey does, and the dive comes out of it
+    if stepped && out && !state.grounded && !state.dive && !state.drill && (3..EARLY + 2).contains(&state.since_crouch) && ["Jump", "Fall"].iter().any(|own| state.name.starts_with(own)) && go(system, ground, HIP_DROP) {
+        log::debug!("odyssey: pound after a throw");
+        // the rest of the throw would cover it
+        state.swing = 0;
+        give_back(system, &mut state);
+        state.shown = "Throw";
+        show(system, &mut state, "");
+        state.leap = None;
+        state.air = None;
+        state.since_crouch = 99;
+    }
+    if stepped && cap(system, &mut state, block, f32::from_bits(now[4]), held) && !state.name.starts_with("Swim") {
+        let ground_ = state.grounded;
+        log::debug!("odyssey: off the cap{}", if ground_ { " on the ground" } else { "" });
+        let leap = if ground_ { CAP_JUMP_GROUND } else { CAP_JUMP };
+        state.leap = Some((leap, leap.rise, f32::from_bits(now[3]).hypot(f32::from_bits(now[5]))));
+        state.leapt = 0;
+        state.bounced = !ground_;
+        state.thrown = false;
+        state.dive = false;
+        state.drill = false;
+        // he comes back right after
+        if let Some(cap) = state.cap.as_mut() {
+            (cap.home, cap.quick, cap.held, cap.after) = (true, true, HOLD_STEPS.saturating_sub(8), None);
+        }
+        if ground_ {
+            go(system, ground, FALL);
+            state.grounded = false;
+            state.roll = None;
+        }
+        state.spin = 0;
+        show(system, &mut state, "");
+        // over him in a roll he somersaults, off a dive it's a jump like any other
+        show(system, &mut state, if ground_ { "Bounce" } else { "BounceAir" });
+    } else if out && state.cap.is_none() {
+        state.since_catch = 0;
+        if state.real.is_some() && state.grounded && state.name == "Wait" && state.shown.is_empty() {
+            show(system, &mut state, "CatchCap");
+        }
+    }
+    // after a triple jump he throws his arms up, if he's left standing
+    if stepped {
+        state.flipped = if state.shown == "Flip" { 5 } else { state.flipped.saturating_sub(1) };
+        state.proud = state.proud.saturating_add(1);
+    }
+    if state.shown == "Proud" && (state.proud >= PROUD_STEPS || pushed(system) || jump || crouch || held || !["Land", "Wait", "Move", "Run", "Brake"].iter().any(|own| called(system, name).starts_with(own))) {
+        show(system, &mut state, "");
+    }
+    if state.shown == "CatchCap" && (state.since_catch >= 6 || state.name != "Wait") {
+        show(system, &mut state, "");
+    }
+    // caught in the air and jumping right then
+    if stepped && state.since_catch <= CATCH_STEPS && state.since_jump <= EARLY && !state.grounded && !state.caught && !state.dive && ["Jump", "Fall"].iter().any(|own| state.name.starts_with(own)) {
+        log::debug!("odyssey: jump off the catch");
+        state.leap = Some((CATCH_JUMP, CATCH_JUMP.rise, f32::from_bits(now[3]).hypot(f32::from_bits(now[5]))));
+        state.leapt = 0;
+        state.caught = true;
+        state.thrown = false;
+        state.since_catch = 99;
+        show(system, &mut state, "");
+        show(system, &mut state, "Catch");
+    }
+    // hanging in the water before a pound he doesn't move at all
+    if now != state.last || stepped && state.name == "SwimHipDropStart" {
+        log::trace!("odyssey: at {:.1} {:.1} {:.1}, {}", f32::from_bits(now[0]), f32::from_bits(now[1]), f32::from_bits(now[2]), state.name);
+        let [mut vx, mut vy, mut vz] = [now[3], now[4], now[5]].map(f32::from_bits);
+        // thrown off the ground by Cappy he's still on it for the game
+        let vaults = state.leapt == 0 && matches!(state.leap, Some((leap, ..)) if leap == CAP_JUMP_GROUND);
+        let grounded = system.memory.read8(ground) == 1 && !vaults;
+        let name = called(system, name);
+        if name != state.name {
+            let node = system.memory.read32(ground - GROUND + 0x48);
+            let node = system.memory.read32(node).wrapping_sub(ground - GROUND);
+            log::debug!("odyssey: {} -> {name}, state {node:X}, rising {vy:.1}, {:.1} over the ground", state.name, vx.hypot(vz));
+            // a leap goes on through a change of animation in the air
+            if let Some(new) = leap(&state.name, &name) {
+                state.leap = Some((new, new.rise, new.speed));
+                state.leapt = 0;
+                let broadly = std::mem::replace(&mut state.broadly, new == LONG_JUMP);
+                if new == POUND_JUMP {
+                    show(system, &mut state, "PoundJump");
+                }
+                if new == LONG_JUMP {
+                    // three in a row look and sound different, when each comes within 15 of Odyssey's frames
+                    state.broad = if state.since_landing <= BROAD_STEPS && broadly { (state.broad + 1) % 3 } else { 0 };
+                    if state.real.is_some() && state.broad > 0 {
+                        let name = ["", "Broad2", "Broad3"][state.broad];
+                        show(system, &mut state, name);
+                    }
+                }
+            } else if name.starts_with("Jump") && state.grounded && state.catching && state.since_jump <= EARLY && state.spin == 0 && state.flip == 0 {
+                log::debug!("odyssey: jump off the catch on the ground");
+                state.leap = Some((CATCH_JUMP, CATCH_JUMP.rise, vx.hypot(vz)));
+                state.leapt = 0;
+                state.since_catch = 99;
+                state.catching = false;
+                show(system, &mut state, "Catch");
+            } else if name.starts_with("Jump") && state.flip > 0 && (state.grounded || state.name == "Wait") && (state.skid || vx.hypot(vz) < 2.0) {
+                // still sliding, or just stopped: off the other way
+                let over = SIDE_FLIP.speed;
+                (vx, vz) = (-state.way.0 * over, -state.way.1 * over);
+                for (i, v) in [(3usize, vx), (5, vz)] {
+                    now[i] = v.to_bits();
+                    system.memory.write32(block + [0, 4, 8, 0x24, 0x28, 0x2C][i], now[i]);
+                }
+                for (o, v) in [(0xC, -state.way.0), (0x14, -state.way.1)] {
+                    system.memory.write32(block + o, v.to_bits());
+                }
+                state.leap = Some((SIDE_FLIP, SIDE_FLIP.rise, over));
+                state.leapt = 0;
+                state.skid = false;
+                show(system, &mut state, "");
+                show(system, &mut state, "JumpTurn");
+            } else if name.starts_with("Jump") && state.flip > 0 && state.grounded && vx * state.way.0 + vz * state.way.1 < -0.3 * vx.hypot(vz) {
+                state.leap = Some((SIDE_FLIP, SIDE_FLIP.rise, SIDE_FLIP.speed));
+                state.leapt = 0;
+                show(system, &mut state, "JumpTurn");
+            } else if name.starts_with("Jump") && state.spin > 0 && state.grounded {
+                let over = vx.hypot(vz).min(SPIN_JUMP.top);
+                state.leap = Some((SPIN_JUMP, SPIN_JUMP.rise, over));
+                state.leapt = 0;
+                show(system, &mut state, "SpinJump");
+            } else if name == "HipDropStart" && state.shown == "SpinJump" && go(system, ground, FALL) {
+                state.leap = Some((SPIN_FALL, SPIN_FALL.rise, 0.0));
+                state.drill = true;
+                state.spin = 0;
+                state.leapt = 0;
+                let falls = if state.wise < 0.0 && state.real.is_some() { "SpinFallR" } else { "SpinFall" };
+                show(system, &mut state, falls);
+            }
+            if matches!(state.shown, "Broad2" | "Broad3" | "Flip" | "SpinJump" | "JumpTurn" | "Catch" | "PoundJump" | "LedgeJump" | "Bounce" | "BounceAir" | "Spin" | "SpinR") && !["Fall", "Jump"].iter().any(|own| name.starts_with(own)) && !(state.shown.starts_with("Spin") && state.shown.len() < 6 && ["Move", "Wait", "Turn", "Brake"].contains(&name.as_str())) && !state.drill {
+                show(system, &mut state, "");
+                state.spin = 0;
+            }
+            // up from a slide, into a wall or hit: the game's move and its animation again
+            if state.dive && !["Fall", "Land", "Hip", "Jump"].iter().any(|own| name.starts_with(own)) || state.dive && state.grounded && name.starts_with("Jump") {
+                state.dive = false;
+                show(system, &mut state, "");
+            }
+            state.name = name;
+        }
+        state.spin = state.spin.saturating_sub(1);
+        state.drilled = state.drilled.saturating_sub(1);
+        let deep = state.name.starts_with("Swim") && !["SwimDieOver", "SwimLand", "SwimSquat", "SwimHipDropLand", "SwimBlowDown", "SwimReaction", "SwimTrampoline"].iter().any(|own| state.name.starts_with(own));
+        if deep && !grounded && crate::swim::fits(system) {
+            (state.leap, state.air, state.roll) = (None, None, None);
+            (state.dive, state.drill) = (false, false);
+            swim(system, &mut state, block, ground, &mut now);
+            state.grounded = false;
+            state.last = now;
+            system.odyssey = state;
+            return;
+        }
+        if state.shown == "SwimDash" {
+            show(system, &mut state, "");
+        }
+        state.swim.over();
+        if grounded && vy < 5.0 {
+            state.leap = None;
+            if state.drill {
+                log::debug!("odyssey: down out of a spin");
+                puff(system, &state, "LandStiffen");
+                state.drilled = DRILL_STEPS;
+                state.pounded = POUND_ROLL;
+            }
+            state.drill = false;
+            if matches!(state.shown, "Broad2" | "Broad3" | "Flip" | "SpinJump" | "JumpTurn" | "Catch" | "PoundJump" | "LedgeJump" | "Bounce" | "BounceAir" | "SpinFall" | "SpinFallR") || matches!(state.shown, "Spin" | "SpinR") && state.spin == 0 {
+                show(system, &mut state, "");
+            }
+            if state.dive {
+                // Odyssey has no slide: with crouch held it goes on as a roll, with the stick he runs on at that speed, else he stops
+                let input = system.services.hid.input;
+                let push = input.circle_x.hypot(input.circle_y) > 0.5;
+                let rolls = input.buttons.intersects(CROUCH) && go(system, ground, ROLL);
+                state.dive = false;
+                state.leap = None;
+                show(system, &mut state, "");
+                let speed = if rolls { DIVE.speed } else if push { state.run.min(DIVE.speed) } else { 0.0 };
+                log::debug!("odyssey: dive lands, {}", if rolls { "rolls on" } else if push { "runs on" } else { "stops" });
+                if rolls {
+                    state.roll = Some((ROLL_SPEED, 0));
+                }
+                let front = [3, 5].map(|i| f32::from_bits(system.memory.read32(block + i * 4)));
+                let length = front[0].hypot(front[1]).max(0.01);
+                (now[3], now[5]) = ((front[0] / length * speed).to_bits(), (front[1] / length * speed).to_bits());
+                system.memory.write32(block + 0x24, now[3]);
+                system.memory.write32(block + 0x2C, now[5]);
+                state.run = speed;
+                state.grounded = true;
+                state.since_landing = 0;
+                state.last = now;
+                system.odyssey = state;
+                return;
+            }
+        }
+        // down a wall he slides slowly at first
+        if !grounded && vy < 5.0 && ["WallKeep", "WallSlide"].iter().any(|own| state.name.starts_with(own)) {
+            state.slide = (state.slide - WALL_SLIDE.0).max(-WALL_SLIDE.1);
+            vy = state.slide;
+            now[4] = vy.to_bits();
+            system.memory.write32(block + 0x28, now[4]);
+            state.leap = None;
+        } else {
+            state.slide = 0.0;
+        }
+        if grounded && vy < 5.0 && state.flipped > 0 && (state.name.starts_with("Land") || state.name == "Wait") && state.shown.is_empty() && !pushed(system) && !jump && !crouch && !held {
+            state.flipped = 0;
+            state.proud = 0;
+            show(system, &mut state, "Proud");
+        }
+        if grounded {
+            state.bounced = false;
+            state.thrown = false;
+            state.caught = false;
+        }
+        if state.dive && !grounded == !state.grounded {
+            let moved = (f32::from_bits(now[0]) - f32::from_bits(state.last[0])).hypot(f32::from_bits(now[2]) - f32::from_bits(state.last[2]));
+            if state.run > 15.0 && moved < state.run * 0.4 {
+                log::debug!("odyssey: dive into something, {moved:.1} of {:.1}", state.run);
+                state.dive = false;
+                state.leap = None;
+                state.air = None;
+                state.run = 0.0;
+                show(system, &mut state, "");
+                // head first into a wall: the game's own bump, stars and all
+                if go(system, ground, WALL_HIT) {
+                    for i in [3, 5] {
+                        now[i] = 0;
+                        system.memory.write32(block + [0, 4, 8, 0x24, 0x28, 0x2C][i], 0);
+                    }
+                }
+            }
+        }
+        // out of a backflip or another special jump into a wall he can slide down it like out of any other: the game's fall knows how
+        if !grounded && !state.grounded && !state.dive && !state.drill && vy < 0.0 && state.leapt > 4 && matches!(&state.leap, Some((leap, ..)) if [BACKFLIP, SIDE_FLIP, POUND_JUMP, SPIN_JUMP, LONG_JUMP].contains(leap)) {
+            let moved = (f32::from_bits(now[0]) - f32::from_bits(state.last[0]), f32::from_bits(now[2]) - f32::from_bits(state.last[2]));
+            let was = (f32::from_bits(state.last[3]), f32::from_bits(state.last[5]));
+            let fast = was.0.hypot(was.1);
+            let toward = stick(system).filter(|to| to.0.hypot(to.1) > 0.3);
+            let hits = toward.filter(|to| fast > 4.0 && moved.0.hypot(moved.1) < fast * 0.4 && to.0 * was.0 + to.1 * was.1 > 0.0);
+            if let Some(to) = hits.filter(|_| go(system, ground, FALL)) {
+                log::debug!("odyssey: into a wall out of {}", state.name);
+                let length = to.0.hypot(to.1);
+                for (o, v) in [(0xC, to.0 / length), (0x14, to.1 / length)] {
+                    system.memory.write32(block + o, v.to_bits());
+                }
+                state.leap = None;
+                state.jump = 0;
+                show(system, &mut state, "");
+            }
+        }
+        // a pound ends the jump it comes out of: he hangs there for the flip and drops at full speed
+        if matches!(state.name.as_str(), "HipDropStart" | "HipDrop") && !state.dive && !state.drill && !grounded {
+            state.leap = None;
+            state.air = None;
+            state.owed = 0.0;
+            if state.name == "HipDrop" && (-88.0..-20.0).contains(&vy) {
+                vy = POUND_FALL;
+                system.memory.write32(block + 0x28, vy.to_bits());
+                now[4] = vy.to_bits();
+            }
+        }
+        // over the ground in the air it goes Odyssey's way, whichever jump it is
+        let steering = match &state.leap {
+            Some((leap, ..)) if *leap == DIVE => Some(STEER_DIVE),
+            _ if state.dive => Some(STEER_DIVE),
+            Some((leap, ..)) if *leap == LONG_JUMP => Some(STEER_LONG),
+            Some((leap, ..)) if [WALL_JUMP, SPIN_FALL].contains(leap) => None,
+            Some((leap, ..)) if [BACKFLIP, POUND_JUMP].contains(leap) => Some(STEER_FLIP),
+            Some((leap, ..)) if *leap == SIDE_FLIP => Some(STEER_SIDE_FLIP),
+            Some((leap, ..)) if *leap == SPIN_JUMP => Some(STEER_SPIN),
+            Some((leap, ..)) if *leap == AIR_THROW => Some(STEER_THROW),
+            Some(_) => Some(STEER),
+            None => ["Jump", "Fall", "Boomerang"].iter().any(|own| state.name.starts_with(own)).then_some(STEER),
+        };
+        let off = !grounded || vy > 20.0 && state.leap.is_some();
+        let steering = steering.filter(|_| off && !state.drill && (state.name != "JumpBroad" || matches!(&state.leap, Some((leap, ..)) if *leap == LONG_JUMP)));
+        let before = [state.last[0], state.last[2]].map(f32::from_bits);
+        match steering {
+            None => state.air = None,
+            Some(steering) => {
+                let facing = (f32::from_bits(system.memory.read32(block + 0xC)), f32::from_bits(system.memory.read32(block + 0x14)));
+                let mut air = match state.air {
+                    Some(mut air) => {
+                        // something in the way, a wall most of all: on w/ what's left
+                        let moved = (f32::from_bits(now[0]) - before[0], f32::from_bits(now[2]) - before[1]);
+                        let fast = air.speed.0.hypot(air.speed.1);
+                        if !state.dive && fast > 6.0 && (moved.0 * air.speed.0 + moved.1 * air.speed.1) / fast < fast * 0.5 {
+                            air.speed = moved;
+                        }
+                        if air.steering == steering && state.leapt != 0 || state.leap.is_none() && air.steering == steering { air } else { Air::new(air.speed, facing, steering) }
+                    }
+                    None => {
+                        let start = match &state.leap {
+                            Some((leap, ..)) if *leap == BACKFLIP => (-facing.0 * BACKFLIP.speed, -facing.1 * BACKFLIP.speed),
+                            Some((leap, ..)) if *leap == POUND_JUMP => (0.0, 0.0),
+                            Some((leap, ..)) if *leap == LONG_JUMP => {
+                                // four of Odyssey's a frame on top of the run, within bounds
+                                let over = (vx.hypot(vz).max(state.run) + 8.0).clamp(LONG_JUMP.speed, LONG_JUMP.top);
+                                (facing.0 * over, facing.1 * over)
+                            }
+                            // he had this much running, the game may have taken some off for the jump
+                            _ if state.grounded && vx.hypot(vz) > 0.5 && state.run > vx.hypot(vz) => (vx / vx.hypot(vz) * state.run, vz / vx.hypot(vz) * state.run),
+                            _ => (vx, vz),
+                        };
+                        Air::new(start, facing, steering)
+                    }
+                };
+                let most = match &state.leap {
+                    Some((leap, ..)) if state.leapt == 0 && [AIR_THROW, CAP_JUMP, CAP_JUMP_GROUND, SIDE_FLIP, SPIN_JUMP].contains(leap) => if *leap == SIDE_FLIP { leap.speed } else { leap.top },
+                    _ => AIR_MAX,
+                };
+                let fast = air.speed.0.hypot(air.speed.1);
+                if fast > most {
+                    air.speed = (air.speed.0 / fast * most, air.speed.1 / fast * most);
+                    air.base = most.max(steering.base);
+                }
+                if let Some(stick) = stick(system) {
+                    air.step(stick);
+                }
+                (now[3], now[5]) = (air.speed.0.to_bits(), air.speed.1.to_bits());
+                system.memory.write32(block + 0x24, now[3]);
+                system.memory.write32(block + 0x2C, now[5]);
+                if steering == STEER_DIVE {
+                    // and he looks where he dives
+                    for (o, v) in [(0xC, air.front.0), (0x14, air.front.1)] {
+                        system.memory.write32(block + o, v.to_bits());
+                    }
+                }
+                state.air = Some(air);
+            }
+        }
+        let (vx, vz) = (f32::from_bits(now[3]), f32::from_bits(now[5]));
+        if let Some((leap, rise, over)) = state.leap {
+            // the game takes off what it does each step, so that much more goes in; anything else it did means a ceiling or a hit
+            let took = f32::from_bits(state.last[4]) - vy;
+            let started = state.leapt == 0;
+            if leap == AIR_THROW && state.leapt >= THROW_STEPS {
+                // the throw is over, he falls as before
+                state.leap = None;
+            } else if !started && !(-1.0..10.0).contains(&took) && vy > -44.0 {
+                log::debug!("odyssey: leap over, the game says {vy:.1}");
+                state.leap = None;
+            } else {
+                let took = if started { 0.0 } else { took.max(0.0) };
+                let moved = f32::from_bits(now[1]) - f32::from_bits(state.last[1]);
+                // off the ground the game has done the first step already, its own way
+                let done = started && moved > 10.0 && [LONG_JUMP, BACKFLIP, SIDE_FLIP, WALL_JUMP, POUND_JUMP, SPIN_JUMP].contains(&leap);
+                let (rise, before) = if done { (leap.rise - leap.gravity * 0.75, false) } else { (rise, started) };
+                if before {
+                    // off the ground the game's own first step was that much smaller
+                    state.owed = if leap == CATCH_JUMP && (20.0..leap.rise).contains(&moved) { leap.rise - moved } else { 0.0 };
+                } else {
+                    state.owed = (if started { 0.0 } else { state.owed } + rise - moved).clamp(-60.0, 60.0);
+                }
+                state.leapt = if started { 1 } else { state.leapt + 1 };
+                let holding = state.leapt <= leap.hold && state.jumping;
+                // its brake for a button let go comes after the move, only what goes before it has to be made up for
+                let took = if done { 3.8 } else if started { 0.0 } else { (f32::from_bits(state.last[4]) - moved).clamp(0.0, 4.0) };
+                if leap.hold > 0 && rise == leap.rise && !state.jumping && state.leapt <= leap.hold + 1 {
+                    // he rises for as many frames as the button was down, at least one: what was too much comes off
+                    let much = (2 * state.leapt).min(2 * leap.hold + 2).saturating_sub(state.pushed_for.max(1));
+                    state.owed -= much as f32 * leap.rise / 2.0;
+                    log::debug!("odyssey: a short jump, {} frames, {much} too many", state.pushed_for);
+                }
+                // two of Odyssey's frames are one step here, and gravity comes in with the first
+                let pull = if rise == leap.rise { 0.75 } else { 1.0 };
+                let next = if holding { rise } else { (rise - leap.gravity * pull).max(if leap == SPIN_FALL { SPIN_FALL_CAP } else { FALL_CAP }) };
+                vy = next + took + state.owed * 0.3;
+                let stick = system.services.hid.input;
+                let push = stick.circle_x.hypot(stick.circle_y).min(1.0);
+                let over = if state.dive { leap.speed } else if push > 0.5 { (over + 1.0).min(leap.top) } else { (over - 2.0).max(0.0) }.max(if started { leap.speed } else { 0.0 });
+                state.leap = Some((leap, next, over));
+                let (mut vx, mut vz) = (vx, vz);
+                if state.dive && state.air.is_none() {
+                    // straight ahead, the pound had stopped him
+                    (vx, vz) = (f32::from_bits(system.memory.read32(block + 0xC)), f32::from_bits(system.memory.read32(block + 0x14)));
+                }
+                let speed = vx.hypot(vz);
+                let over = if state.air.is_some() { speed } else { over };
+                if state.air.is_none() && speed > 0.5 && leap.speed > 0.0 {
+                    now[3] = (vx / speed * over).to_bits();
+                    now[5] = (vz / speed * over).to_bits();
+                    system.memory.write32(block + 0x24, now[3]);
+                    system.memory.write32(block + 0x2C, now[5]);
+                }
+                system.memory.write32(block + 0x28, vy.to_bits());
+                now[4] = vy.to_bits();
+                state.grounded = false;
+                state.since_landing = 0;
+                state.run = over;
+                state.last = now;
+                system.odyssey = state;
+                return;
+            }
+        }
+        if grounded {
+            state.since_landing = if state.grounded { state.since_landing.saturating_add(1) } else { 0 };
+        } else if state.grounded && vy > 20.0 {
+            // up and down in one spot (under a block) is no run-up, nor is turning back
+            let at = [f32::from_bits(now[0]), f32::from_bits(now[2]), vx, vz];
+            let from = std::mem::replace(&mut state.leapt_from, at);
+            let way = (at[0] - from[0], at[1] - from[1]);
+            let on = way.0.hypot(way.1) > CHAIN_WAY && way.0 * vx + way.1 * vz > 0.0;
+            let fast = vx.hypot(vz) >= CHAIN_SPEED && (on || state.jump == 2);
+            // Odyssey wants the next press a little sooner than this game: one that counts here counts
+            let next = (state.jump + 1) % 3;
+            let own = next > 0 && state.name.starts_with(["Jump", "Jump2", "Jump3"][next]);
+            state.jump = if fast && (state.since_landing <= CHAIN_STEPS || own) { next } else { 0 };
+            log::debug!("odyssey: jump {} at {vy}", state.jump + 1);
+            // thrown up by something else, the game's strength stays
+            if state.since_jump <= EARLY && vy < 45.0 {
+                let over = vx.hypot(vz).max(state.run);
+                let mut leap = [FIRST_JUMP, SECOND_JUMP, THIRD_JUMP][state.jump];
+                if state.jump == 0 {
+                    leap.rise += (FIRST_RISE - leap.rise) * if state.drilled > 0 { 1.0 } else { ((over - 10.0) / 19.0).clamp(0.0, 1.0) };
+                }
+                if state.jump == 2 {
+                    show(system, &mut state, "Flip");
+                } else if state.name.starts_with("Jump3") || state.jump == 0 && state.name.starts_with("Jump2") {
+                    // the game counts jumps in one spot too, Odyssey doesn't: a jump like any other
+                    show(system, &mut state, "BounceAir");
+                }
+                if state.drilled > 0 {
+                    puff(system, &state, "JumpBackHigh");
+                }
+                state.leapt = 1;
+                // the game's own first step is that much smaller
+                state.owed = 4.5;
+                state.leap = Some((leap, leap.rise, over));
+                vy = leap.rise;
+                system.memory.write32(block + 0x28, vy.to_bits());
+                now[4] = vy.to_bits();
+            }
+        }
+        // running: Odyssey builds up from 6 to 28 in 40 of its frames and brakes in 10, the stick sets the goal
+        let speed = vx.hypot(vz);
+        if state.name != "Rolling" {
+            state.unroll = grounded && (state.unroll || state.roll.is_some());
+            if state.shown == "RollStart" {
+                show(system, &mut state, "");
+            }
+            // the game's roll is over sooner than Odyssey's: it goes on as long as it's fast enough
+            if let Some((fast, steps)) = state.roll.take().filter(|(fast, steps)| (*steps < ROLL_STEPS || state.crouching) && *fast > ROLL_MIN && grounded && state.since_jump > EARLY && ["Move", "Wait", "Squat", "Dash", "Run", "Land"].iter().any(|own| state.name.starts_with(own))) {
+                if speed > 10.0 && go(system, ground, ROLL) {
+                    log::debug!("odyssey: rolls on at {fast:.0}");
+                    state.roll = Some((fast, steps));
+                    state.run = fast;
+                    for (i, v) in [(3usize, vx), (5, vz)] {
+                        now[i] = (v / speed * fast).to_bits();
+                        system.memory.write32(block + [0, 4, 8, 0x24, 0x28, 0x2C][i], now[i]);
+                    }
+                }
+            }
+        } else if grounded && speed > 10.0 {
+            state.unroll = false;
+            let starts = state.roll.is_none();
+            let (mut fast, steps) = state.roll.unwrap_or((ROLL_SPEED.max(state.run), 0));
+            if state.shown == "RollStart" && steps > 8 {
+                show(system, &mut state, "");
+            }
+            if steps > 6 && state.since_press <= EARLY && go(system, ground, ROLL) {
+                log::debug!("odyssey: roll on");
+                fast = ROLL_BOOST.max(fast);
+                state.boosted = true;
+                state.since_press = EARLY + 1;
+                state.roll = Some((fast, 0));
+                puff(system, &state, "DashStart");
+            } else {
+                if starts {
+                    hop(system, &mut state);
+                }
+                let down = (f32::from_bits(state.last[1]) - f32::from_bits(now[1])).atan2(speed).to_degrees() / 30.0;
+                let down = down.clamp(-1.0, 1.0);
+                fast = (fast * ROLL_KEEP + ROLL_HILL * if down > 0.0 { down } else { down * 0.5 }).min(ROLL_MAX);
+                state.roll = Some((fast, steps + 1));
+            }
+            state.run = fast;
+            for (i, v) in [(3usize, vx), (5, vz)] {
+                now[i] = (v / speed * fast).to_bits();
+                system.memory.write32(block + [0, 4, 8, 0x24, 0x28, 0x2C][i], now[i]);
+            }
+        }
+        // only his own feet: rolling, crouching, sliding and walking under water stay as they are
+        let runs = ["Move", "Dash", "Land", "Wait", "Run", "Walk", "Turn"].iter().any(|own| state.name.starts_with(own));
+        if state.skid && (!grounded || !runs || state.roll.is_some()) {
+            state.skid = false;
+        }
+        if state.shown == "Skid" && !state.skid && speed < 0.5 && runs && grounded && state.flip > 0 {
+            show(system, &mut state, "SkidTurn");
+        } else if state.shown.starts_with("Skid") && (!grounded || !runs || state.shown == "SkidTurn" && speed > 0.5 || state.shown == "Skid" && !state.skid && state.run < 6.0) {
+            show(system, &mut state, "");
+        }
+        if state.roll.is_some() {
+        } else if state.skid {
+            state.run = (state.run - RUN_BRAKE).max(0.0);
+            state.skid = state.run > 0.0;
+            state.turned = 0;
+            for (i, v) in [(3usize, state.way.0), (5, state.way.1)] {
+                now[i] = (v * state.run).to_bits();
+                system.memory.write32(block + [0, 4, 8, 0x24, 0x28, 0x2C][i], now[i]);
+            }
+            if !state.skid && state.real.is_some() {
+                show(system, &mut state, "SkidTurn");
+            }
+        } else if grounded && !runs {
+            state.run = speed;
+        } else if grounded && speed > 0.5 {
+            log::trace!("odyssey: ground, the game says {vx:.1} {vz:.1}, was {:.2}, stick {:.2} {:.2}, flip {} turned {}", state.run, system.services.hid.input.circle_x, system.services.hid.input.circle_y, state.flip, state.turned);
+            let push = system.services.hid.input;
+            let push = push.circle_x.hypot(push.circle_y).min(1.0);
+            let way = (vx / speed, vz / speed);
+            // the game brakes hard when the stick turns back; it knows best then, and jumping now is a side flip
+            let written = f32::from_bits(state.last[3]).hypot(f32::from_bits(state.last[5]));
+            // Luigi brakes softer, so the stick against his way counts too
+            let against = stick(system).is_some_and(|to| to.0 * way.0 + to.1 * way.1 < -0.75 * to.0.hypot(to.1));
+            if push > 0.5 && state.grounded && state.spin == 0 && written > 6.0 && (written - speed > (written * 0.6).min(8.0) || against) {
+                state.flip = FLIP_STEPS;
+                state.way = way;
+                state.skid = true;
+                state.run = written;
+                if state.real.is_some() && state.swing == 0 && state.spin == 0 {
+                    show(system, &mut state, "");
+                    show(system, &mut state, "Skid");
+                }
+            } else if state.turned < 8 && push > 0.5 {
+                state.run = state.run.max(TURN_RUN - TURN_GAIN);
+            }
+            let goal = if push < 0.15 { 0.0 } else if state.spin > 0 || state.swing > 0 { push * SPIN_SPEED } else { RUN_MIN + push * (RUN_MAX - RUN_MIN) };
+            state.unroll &= state.run > goal;
+            state.run = if state.unroll {
+                // out of a roll Odyssey takes off a twentieth each of its frames
+                (state.run * UNROLL).max(goal)
+            } else if (state.spin > 0 || state.swing > 0) && state.run > goal {
+                // spinning and throwing slow him down softly
+                (state.run * 0.9).max(goal)
+            } else if state.run < goal { (state.run + if state.turned < TURN_STEPS { TURN_GAIN } else { RUN_GAIN + state.run * 0.035 }).min(goal) } else if goal > 20.0 && state.run > goal { (state.run - RUN_EASE).max(goal) } else { (state.run - RUN_BRAKE).max(goal) };
+            // letting go at a run he leans back to stop
+            if state.real.is_some() && !state.skid {
+                if push < 0.15 && state.run > 14.0 && state.shown.is_empty() && state.swing == 0 && state.spin == 0 && state.name == "Move" {
+                    show(system, &mut state, "Skid");
+                } else if state.shown == "Skid" && push > 0.15 {
+                    show(system, &mut state, "");
+                }
+            }
+            for (i, v) in [(3usize, vx), (5, vz)] {
+                now[i] = (v / speed * state.run).to_bits();
+                system.memory.write32(block + [0, 4, 8, 0x24, 0x28, 0x2C][i], now[i]);
+            }
+        } else if grounded {
+            state.run = 0.0;
+        } else {
+            state.run = speed;
+        }
+        state.grounded = grounded;
+        state.last = now;
+    } else if stepped && system.memory.read8(ground) == 1 {
+        // standing still counts as standing
+        state.grounded = true;
+        state.run = 0.0;
+        state.since_landing = state.since_landing.saturating_add(1);
+    }
+    system.odyssey = state;
+}
+
+/// one of the game's own puffs of particles where Mario is, by its name in the game's list
+fn puff(system: &mut System, state: &Odyssey, name: &str) {
+    const EMIT: u32 = 0x27_BEA0;
+    let Some(actor) = actor(system) else { return };
+    if state.page == 0 || system.memory.read32(EMIT) & 0xFFFF_0000 != 0xE92D_0000 {
+        return;
+    }
+    let at = state.page + 0xF80;
+    let text: Vec<u8> = name.bytes().chain([0]).collect();
+    system.memory.write_bytes(at, &text);
+    if let Err(error) = system.call_guest(EMIT, &[actor + 4, at, 0], 200_000) {
+        log::warn!("odyssey: {name}: {error}");
+    }
+}
+
+/// ends one of the effects something in the game has
+fn still(system: &mut System, page: u32, one: u32, name: &str) {
+    const STOP: u32 = 0x1B_FA04;
+    if page != 0 && system.memory.read32(STOP) == 0xE92D_4010 && system.memory.mapping_at(one + 4).is_some() {
+        let at = page + 0xF80;
+        let text: Vec<u8> = name.bytes().chain([0]).collect();
+        system.memory.write_bytes(at, &text);
+        if let Err(error) = system.call_guest(STOP, &[one + 4, at], 200_000) {
+            log::warn!("odyssey: {name}: {error}");
+        }
+    }
+}
+
+/// the names of the effects something in the game can show
+#[allow(dead_code)]
+fn effects(system: &mut System, one: u32) -> Vec<String> {
+    let get = system.memory.read32(one + 4);
+    let get = system.memory.read32(get);
+    let Ok(keeper) = system.call_guest(get, &[one + 4], 200_000) else { return Vec::new() };
+    if system.memory.mapping_at(keeper + 8).is_none() || system.memory.read32(keeper + 4) > 200 {
+        return Vec::new();
+    }
+    let count = system.memory.read32(keeper + 4).min(200);
+    let list = system.memory.read32(keeper + 8);
+    (0..count).map(|i| {
+        let name = pointer(system, list + i * 4).map_or(0, |entry| system.memory.read32(entry));
+        if system.memory.mapping_at(name).is_none() {
+            return String::new();
+        }
+        let mut text = [0u8; 40];
+        system.memory.read_bytes(name, &mut text);
+        String::from_utf8_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(0)]).into_owned()
+    }).collect()
+}
+
+/// the hop every roll begins with, from Odyssey's files
+fn hop(system: &mut System, state: &mut Odyssey) {
+    if state.real.is_some() {
+        show(system, state, "");
+        show(system, state, "RollStart");
+    }
+}
+
+/// his speed in the water, w/ the quick swim out of a pound
+fn swim(system: &mut System, state: &mut Odyssey, block: u32, ground: u32, now: &mut [u32; 6]) {
+    let read = now.map(f32::from_bits);
+    let facing = [0xC, 0x14].map(|o| f32::from_bits(system.memory.read32(block + o)));
+    let wish = crate::swim::Wish { stick: stick(system).unwrap_or_default(), facing: (facing[0], facing[1]), stroke: state.since_jump <= 1, dive: state.since_press <= EARLY };
+    page(system, state);
+    if wish.dive && state.name.starts_with("SwimHipDrop") && state.name != "SwimHipDropLand" && go(system, ground, SWIM) {
+        log::debug!("odyssey: quick swim");
+        state.swim.dash(wish.facing);
+        state.since_press = 99;
+        show(system, state, "");
+        show(system, state, "SwimDash");
+    }
+    let mut swim = std::mem::take(&mut state.swim);
+    let speed = swim.step(system, state.page, &state.name, [read[0], read[1], read[2]], [read[3], read[4], read[5]], &wish);
+    state.swim = swim;
+    if state.name == "SwimHipDrop" && speed[1] >= -crate::swim::POUND_LEAST {
+        // it wears off before the ground
+        go(system, ground, SWIM);
+    }
+    if state.shown == "SwimDash" && !state.swim.quick() {
+        show(system, state, "");
+    }
+    for (i, v) in speed.into_iter().enumerate() {
+        now[3 + i] = v.to_bits();
+        system.memory.write32(block + 0x24 + 4 * i as u32, now[3 + i]);
+    }
+    state.run = speed[0].hypot(speed[2]);
+}
+
+/// letting go of an edge, and jumping off it
+const LEDGE_DROP: Leap = Leap { rise: 24.0, gravity: 6.0, speed: 0.0, top: 22.0, hold: 0 };
+const LEDGE_JUMP: Leap = Leap { rise: 40.0, gravity: 6.0, speed: 0.0, top: 22.0, hold: 0 };
+
+/// a step at an edge, true when that's all he does
+fn ledge(system: &mut System, state: &mut Odyssey, block: u32, ground: u32, name: u32, now: &mut [u32; 6]) -> bool {
+    use crate::ledge::Now;
+    let was = *now;
+    let read = |i: usize| f32::from_bits(was[i]);
+    let at = [read(0), read(1), read(2)];
+    let grounded = system.memory.read8(ground) == 1;
+    let collider = system.memory.read32(ground - GROUND + 8);
+    let name = called(system, name);
+    let mut put = |system: &mut System, at: [f32; 3], speed: f32| {
+        for (i, v) in [at[0], at[1], at[2], 0.0, speed, 0.0].into_iter().enumerate() {
+            now[i] = v.to_bits();
+            system.memory.write32(block + [0, 4, 8, 0x24, 0x28, 0x2C][i], now[i]);
+        }
+    };
+    if !state.ledge.holds() {
+        let falls = ["Fall", "Jump", "WallSlide", "WallKeep"].iter().any(|own| name.starts_with(own)) && !grounded && read(4) < 0.0;
+        if !falls || state.dive || state.drill {
+            return false;
+        }
+        let facing = [0xC, 0x14].map(|o| f32::from_bits(system.memory.read32(block + o)));
+        let mut ledge = std::mem::take(&mut state.ledge);
+        let took = ledge.take(system, collider, at, (facing[0], facing[1]));
+        state.ledge = ledge;
+        if !took {
+            return false;
+        }
+        (state.leap, state.air, state.roll, state.spin, state.run) = (None, None, None, 0, 0.0);
+        (state.bounced, state.thrown, state.caught) = (false, false, false);
+    } else if !["Land", "Wait", "Move", "Fall", "Turn", "Squat", "Walk", "Run", "Jump", "Area", "WallSlide", "WallKeep"].iter().any(|own| name.starts_with(own)) {
+        log::debug!("odyssey: off the edge, {name}");
+        state.ledge.forget();
+        show(system, state, "");
+        return false;
+    }
+    let stick = stick(system).unwrap_or_default();
+    let mut ledge = std::mem::take(&mut state.ledge);
+    let first = ledge.start();
+    let jump = state.since_jump <= 2;
+    let next = ledge.step(system, collider, first.unwrap_or(at), grounded, stick, jump);
+    log::trace!("odyssey: at {:.1} {:.1} {:.1}, edge {next:?}", at[0], at[1], at[2]);
+    state.ledge = ledge;
+    match next {
+        Now::Holds(pose, facing, to) => {
+            if let Some(to) = to.or(first) {
+                put(system, to, 0.0);
+            }
+            system.memory.write32(block + 0xC, facing.0.to_bits());
+            system.memory.write32(block + 0x14, facing.1.to_bits());
+            show(system, state, pose);
+        }
+        Now::Up | Now::Lost => show(system, state, ""),
+        Now::Drops(to) => {
+            put(system, to, LEDGE_DROP.rise);
+            go(system, ground, FALL);
+            show(system, state, "");
+            state.leap = Some((LEDGE_DROP, LEDGE_DROP.rise, 0.0));
+        }
+        Now::Jumps => {
+            put(system, at, LEDGE_JUMP.rise);
+            go(system, ground, FALL);
+            show(system, state, "LedgeJump");
+            state.leap = Some((LEDGE_JUMP, LEDGE_JUMP.rise, 6.0));
+            state.since_jump = 99;
+        }
+    }
+    (state.leapt, state.owed) = (1, 0.0);
+    state.grounded = matches!(next, Now::Holds(..) | Now::Up);
+    state.name = name;
+    state.last = *now;
+    true
+}
+
+/// the stick going round once within half a second or so is a spin, like in Odyssey
+fn turn(system: &mut System, state: &mut Odyssey) {
+    let stick = system.services.hid.input;
+    // a throw isn't cut short by the stick still going round
+    let pushed = stick.circle_x.hypot(stick.circle_y) >= 0.7;
+    // he stands there although the stick is pushed: the game doesn't listen (a text, the end of a level)
+    state.deaf = if state.idle > 6 { 99 } else if pushed && state.name == "Wait" { state.deaf.saturating_add(1) } else { 0 };
+    if state.deaf > 4 {
+        state.spin = 0;
+    }
+    if !pushed || state.swing > 0 || state.deaf > 4 {
+        state.stick = None;
+        return;
+    }
+    let angle = stick.circle_y.atan2(stick.circle_x);
+    let Some((before, mut round, mut still)) = state.stick else {
+        state.stick = Some((angle, 0.0, 0));
+        return;
+    };
+    let by = (angle - before + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    if by.abs() < 0.03 {
+        still += 1;
+    } else {
+        still = 0;
+        // the other way round starts over
+        round = if round * by < 0.0 { by } else { round + by };
+    }
+    // slow circles are only running in circles
+    round = if still > 10 { 0.0 } else { round.signum() * (round.abs() - 0.075).max(0.0) };
+    if round.abs() > 3.6 && state.leap.is_none() && !state.dive && state.grounded {
+        if state.spin == 0 {
+            log::debug!("odyssey: spinning");
+        }
+        state.spin = SPIN_STEPS;
+        // the stick going round looked like turning back at first
+        (state.flip, state.skid) = (0, false);
+        state.wise = round.signum();
+        show(system, state, if state.wise < 0.0 && state.real.is_some() { "SpinR" } else { "Spin" });
+        round -= round.signum() * 2.0;
+    }
+    log::trace!("odyssey: stick {angle:.2}, round {round:.2}, still {still}");
+    state.stick = Some((angle, round, still));
+}
+
+/// sends the game's player into another of its moves with its next step, the way its own rules do
+fn go(system: &mut System, ground: u32, node: u32) -> bool {
+    let player = ground - GROUND;
+    let Some(graph) = pointer(system, player + 0x48) else { return false };
+    // the node must be one: its first word is their table
+    if system.memory.read32(player + node) != NODES {
+        return false;
+    }
+    system.memory.write32(graph + 4, player + node);
+    true
+}
+
+/// follows Cappy for a step: holds him out there while the button is down, puts Mario's own power-up back when he returns.
+/// True when Mario comes down on him.
+/// Cappy goes past what there is to collect: coins and items he comes near don't feel anything for a frame.
+/// Not those next to Mario, who still gets them. Enemies and switches feel him like always
+fn leave_alone(system: &mut System, numb: &mut Vec<(u32, u32, u32)>, mario: [f32; 3], cappy: [f32; 3]) {
+    let near = |at: [f32; 3], to: [f32; 3], far: f32| (0..3).map(|i| (at[i] - to[i]).powi(2)).sum::<f32>() < far * far;
+    for one in crate::pipes::actors(system) {
+        let Some(at) = crate::pipes::place(system, one) else { continue };
+        if !near(at, cappy, 450.0) || near(at, mario, 260.0) {
+            continue;
+        }
+        let name = system.memory.read32(one + 0x10);
+        if system.memory.mapping_at(name).is_none() {
+            continue;
+        }
+        let name = system.memory.read_cstring(name, 32);
+        if !["Coin", "Kinoko", "Item", "SuperStar", "SuperLeaf", "FireFlower", "BoomerangFlower"].iter().any(|kind| name.starts_with(kind)) {
+            continue;
+        }
+        let Some(group) = pointer(system, one + 0x30) else { continue };
+        let Some(sensors) = pointer(system, group + 8) else { continue };
+        for i in 0..system.memory.read32(group).min(8) {
+            let Some(sensor) = pointer(system, sensors + i * 4) else { continue };
+            let wide = system.memory.read32(sensor + WIDE);
+            if wide != NOTHING {
+                system.memory.write32(sensor + WIDE, NOTHING);
+                numb.push((sensor, one, wide));
+            }
+        }
+    }
+}
+
+/// they feel again
+fn feel_again(system: &mut System, numb: &mut Vec<(u32, u32, u32)>) {
+    for (sensor, owner, wide) in numb.drain(..) {
+        if system.memory.mapping_at(sensor + 0x28).is_some() && system.memory.read32(sensor + 0x28) == owner && system.memory.read32(sensor + WIDE) == NOTHING {
+            system.memory.write32(sensor + WIDE, wide);
+        }
+    }
+}
+
+/// how far round a sensor feels, and what leaves none w/ the 80 and 90 of Cappy's own two
+const WIDE: u32 = 0x14;
+const NOTHING: u32 = 0xC2AA_0000;
+
+fn cap(system: &mut System, state: &mut Odyssey, block: u32, vy: f32, held: bool) -> bool {
+    feel_again(system, &mut state.numb);
+    let Some(mut cap) = state.cap.take() else { return false };
+    let figure = block + FIGURE;
+    cap.steps += 1;
+    let Some(at) = boomerang(system) else {
+        if system.memory.read32(figure) == BOOMERANG {
+            system.memory.write32(figure, cap.own);
+        }
+        state.hat.take_off(system);
+        return false;
+    };
+    let read = |system: &mut System, from: u32| [0, 4, 8].map(|i| f32::from_bits(system.memory.read32(from + i)));
+    let (mario, now) = (read(system, block), read(system, at));
+    if !state.extras.collects {
+        leave_alone(system, &mut state.numb, mario, now);
+    }
+    let far = (now[0] - mario[0]).hypot(now[2] - mario[2]);
+    // the phase the game has him in, or goes to next
+    let keeper = pointer(system, at - THROWN_AT + 0x2C);
+    let body = pointer(system, at - THROWN_AT + 0x20).filter(|body| system.memory.mapping_at(body + LAST_AT + 8).is_some());
+    let phase = keeper.map_or(0, |keeper| match system.memory.read32(keeper + 8) {
+        0 => system.memory.read32(keeper + 4),
+        next => next,
+    });
+    log::trace!("odyssey: cap step {} at {now:.0?}, {far:.0} out, held {}, phase {phase:X}", cap.steps, cap.held);
+    // one that lay on the ground before is still in the hand
+    cap.flew |= !matches!(phase, IDLE | LYING);
+    // back in the hand, or never thrown, and nothing out there may last for good
+    if phase == IDLE && (cap.flew || cap.steps > if cap.round { 30 } else { 14 }) || cap.steps > 200 {
+        if system.memory.read32(figure) == BOOMERANG {
+            system.memory.write32(figure, cap.own);
+        }
+        if !cap.flew && system.memory.read32(PUT_AWAY) == 0xE92D_4010 {
+            // brought for a throw that never came: away again
+            let thrown = at - THROWN_AT;
+            system.memory.write8(thrown + GONE, 0);
+            if let Err(error) = system.call_guest(PUT_AWAY, &[thrown], 200_000) {
+                log::warn!("odyssey: {error}");
+            }
+        }
+        state.hat.take_off(system);
+        return false;
+    }
+    // like in Odyssey he's in the hand while Mario winds up; the game only shows a boomerang from the moment it flies
+    let real = !state.lent.is_empty() && state.real.is_some();
+    if (!cap.round || real) && cap.flying == 0 && cap.steps < if real { LEAVES } else { 5 } {
+
+        let hand = actor(system).and_then(|actor| crate::cappy::hand(system, actor, mario));
+        if let Some(hand) = hand {
+            // the joints are the ones of the last picture, he's a step ahead: as far round Mario as the hand went before
+            let round = |at: [f32; 3]| ((at[2] - mario[2]).atan2(at[0] - mario[0]), (at[2] - mario[2]).hypot(at[0] - mario[0]));
+            let ((angle, wide), (before, _)) = (round(hand), round(cap.last));
+            let by = (angle - before + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            let angle = angle + if cap.steps > 2 && wide > 12.0 { by.clamp(-1.2, 1.2) } else { 0.0 };
+            let there = [mario[0] + angle.cos() * wide, hand[1], mario[2] + angle.sin() * wide];
+            cap.last = hand;
+            let thrown = at - THROWN_AT;
+            if phase == IDLE && cap.steps == 2 && system.memory.read8(thrown + GONE) != 0 && system.memory.read32(APPEAR) == 0xE92D_4010 {
+                if let Err(error) = system.call_guest(APPEAR, &[thrown], 200_000) {
+                    log::warn!("odyssey: {error}");
+                }
+            }
+            if cap.steps > 1 {
+                put(system, at, there);
+                if let Some(body) = body {
+                    put(system, body + LAST_AT, there);
+                }
+            }
+            // the game only throws one that isn't there, and brings it then
+            if phase == IDLE && cap.steps == 4 {
+                system.memory.write8(thrown + GONE, 1);
+            }
+        }
+        state.cap = Some(cap);
+        return false;
+    }
+    if !cap.flew {
+        state.cap = Some(cap);
+        return false;
+    }
+    let mut now = now;
+    if cap.flying == 0 {
+        // he leaves from the hand of the suit Mario isn't wearing, which stands where the level began
+        let front = [3, 5].map(|i| f32::from_bits(system.memory.read32(block + i * 4)));
+        now = [mario[0] - front[1] * HAND, mario[1] + 90.0, mario[2] + front[0] * HAND];
+        put(system, at, now);
+        // and flies the way that suit faces: Mario's own way, as fast
+        let speeds = [0, 4, 8].map(|i| f32::from_bits(system.memory.read32(at + SPEED + i)));
+        let (speed, length) = (speeds[0].hypot(speeds[2]), front[0].hypot(front[1]));
+        if speed.is_finite() && length > 0.01 {
+            put(system, at + SPEED, [front[0] / length * speed, speeds[1], front[1] / length * speed]);
+        }
+        // the game looks for walls between where he was and where he is: from the level's start he'd hang behind one
+        if let Some(body) = body {
+            put(system, body + LAST_AT, now);
+        }
+    }
+    cap.flying += 1;
+    // the streaks behind a boomerang aren't his
+    still(system, state.page, at - THROWN_AT, "Spin");
+    // on his way: from here on the game needs no boomerang suit, and whatever happens now (a hit, the end of the level) happens
+    // to the Mario he really is
+    if cap.flying == LENT && system.memory.read32(figure) == BOOMERANG {
+        system.memory.write32(figure, cap.own);
+    }
+    let out = cap.flying > 3;
+    if cap.round && !cap.turned {
+        let step = cap.flying as usize - 1;
+        // the game's own throw is over long before he has stopped turning
+        if step == 0 && real {
+            show(system, state, if cap.wise < 0.0 { "SpinOutR" } else { "SpinOutL" });
+        }
+        // the game counts how long he's under way, and has Mario catch him from the tenth step on when he comes near
+        if let Some(keeper) = keeper.filter(|&keeper| system.memory.read32(keeper + 0xC) > 5) {
+            system.memory.write32(keeper + 0xC, 5);
+        }
+        let (wide, round) = SPIN_WAY.get(step).copied().unwrap_or_else(|| {
+            let more = (step + 1 - SPIN_WAY.len()) as f32;
+            ((SPIN_WAY[15].0 + more * SPIN_WIDER).min(SPIN_WIDEST), SPIN_WAY[15].1 + more * SPIN_ROUND)
+        });
+        let from = *cap.from.get_or_insert((cap.last[2] - mario[2]).atan2(cap.last[0] - mario[0]));
+        let wise = if cap.wise < 0.0 { 1.0 } else { -1.0 };
+        let angle = from + wise * round.to_radians();
+        if let Some(keeper) = keeper.filter(|_| phase != FLY) {
+            system.memory.write32(keeper + 8, FLY);
+        }
+        let at_step = [mario[0] + angle.cos() * wide, mario[1] + 70.0, mario[2] + angle.sin() * wide];
+        put(system, at, at_step);
+        if let Some(body) = body {
+            put(system, body + LAST_AT, at_step);
+        }
+        cap.last = at_step;
+        cap.turned = step > SPIN_TIME;
+        cap.held = HOLD_STEPS;
+        cap.home = true;
+        state.cap = Some(cap);
+        return false;
+    }
+    // up over his head, or fast and far along the ground
+    if let Some((up, from, way)) = cap.path.filter(|(up, ..)| (out || *up) && !cap.turned) {
+        let step = cap.flying as f32 - if up { 0.0 } else { 3.0 };
+        let (along, height, last) = if up { (45.0, (100.0 + step * 60.0).min(UP_THROW), UP_THROW / 60.0 - 1.0) } else { (step * 75.0, 25.0, LOW_THROW / 75.0) };
+        let to = [from[0] + way.0 * along, from[1] + height, from[2] + way.1 * along];
+        put(system, at, to);
+        cap.last = to;
+        cap.turned = step >= last;
+        cap.home = true;
+        state.cap = Some(cap);
+        return false;
+    }
+    // another press while he is out sends him after the nearest enemy, also on his way home
+    if out && cap.after.is_none() && state.since_press < 2 && !state.dive && !state.name.starts_with("HipDrop") {
+        cap.after = enemy(system, now);
+        if cap.after.is_some() {
+            cap.held = 0;
+            state.wanted = 0;
+        }
+    }
+    // straight home, wherever Mario is by now: a boomerang would miss him when he moves
+    if cap.home && (cap.held >= HOLD_STEPS || !held) && cap.after.is_none_or(|_| cap.held >= HOLD_STEPS) {
+        let goal = [mario[0], mario[1] + 45.0, mario[2]];
+        let by = [0, 1, 2].map(|i| goal[i] - cap.last[i]);
+        let length = (by[0] * by[0] + by[1] * by[1] + by[2] * by[2]).sqrt();
+        let part = (if cap.quick { HURRY } else { HOMING } / length.max(1.0)).min(1.0);
+        cap.last = [0, 1, 2].map(|i| cap.last[i] + by[i] * part);
+        put(system, at, cap.last);
+        // no wall keeps him, and after a bump the game has him lie where he fell: on his way home it catches him
+        if let Some(body) = body {
+            put(system, body + LAST_AT, cap.last);
+        }
+        if let Some(keeper) = keeper.filter(|_| matches!(phase, FLY | DROPPED | FELL | LYING)) {
+            system.memory.write32(keeper + 8, HOME);
+        }
+        cap.held = HOLD_STEPS;
+        let near = mario[1] - cap.last[1];
+        // only when he means to: diving at him or with the button down, else he catches him
+        let bounce = !cap.quick && (state.dive || held) && length < REACH.0 && (REACH.1..REACH.2).contains(&near) && vy < 0.0 && !state.grounded && !state.bounced;
+        state.cap = Some(cap);
+        return bounce;
+    }
+    if let Some(enemy) = cap.after.filter(|_| cap.held < HOLD_STEPS) {
+        let pose = system.memory.read32(enemy + 0x14);
+        let goal = [4, 8, 12].map(|i| f32::from_bits(system.memory.read32(pose + i)));
+        let goal = [goal[0], goal[1] + 45.0, goal[2]];
+        let from = if cap.turned { cap.last } else { now };
+        let by = [0, 1, 2].map(|i| goal[i] - from[i]);
+        let length = (by[0] * by[0] + by[1] * by[1] + by[2] * by[2]).sqrt();
+        let part = (HOMING / length.max(1.0)).min(1.0);
+        let to = [0, 1, 2].map(|i| from[i] + by[i] * part);
+        put(system, at, to);
+        cap.last = to;
+        cap.turned = true;
+        cap.home = true;
+        cap.held += 1;
+        // there, or it's gone: home
+        if part >= 1.0 || system.memory.read8(enemy + 0x54) != 0 {
+            cap.held = HOLD_STEPS;
+        }
+        state.cap = Some(cap);
+        return false;
+    }
+    // at the far end, or off a wall or a block: any phase but the ones of flying out
+    // or still under way for the game but going nowhere, up against something
+    let stuck = phase == FLY && [0, 1, 2].iter().all(|&i| (now[i] - cap.last[i]).abs() < 1.0);
+    cap.turned |= out && (stuck || !matches!(phase, IDLE | FLY | BRAKE));
+    if cap.turned && held && cap.held < HOLD_STEPS {
+        // the game takes him a bit nearer from there with each step: with Mario rolling at him that must not get him caught
+        let away = if state.name == "Rolling" { CREEP / (cap.last[0] - mario[0]).hypot(cap.last[2] - mario[2]).max(1.0) } else { 0.0 };
+        put(system, at, [cap.last[0] + (cap.last[0] - mario[0]) * away, cap.last[1], cap.last[2] + (cap.last[2] - mario[2]) * away]);
+        cap.held += 1;
+    } else {
+        cap.last = now;
+        cap.home |= cap.turned;
+    }
+    let over = mario[1] - cap.last[1];
+    let apart = (cap.last[0] - mario[0]).hypot(cap.last[2] - mario[2]);
+    let near = apart < REACH.0 && (REACH.1..REACH.2).contains(&over);
+    // within reach the game has Mario catch him, before this looks again: a fast roll bounces when its next step would get there
+    let nearly = apart < REACH.0 + state.run && (REACH.1..REACH.2).contains(&over);
+    let turned = cap.turned;
+    let ran = cap.turned && held && cap.held > 2 && state.grounded && state.run > RUN_MIN;
+    if out && nearly && ran {
+        // Mario rolled over him: he's at his heels, out of reach, and stays there for a moment
+        let part = UNDER / apart.max(1.0);
+        cap.last = [mario[0] - (cap.last[0] - mario[0]) * part, mario[1] + 10.0, mario[2] - (cap.last[2] - mario[2]) * part];
+        put(system, at, cap.last);
+        state.cap = Some(cap);
+        return true;
+    }
+    state.cap = Some(cap);
+    out && near && turned && vy < 0.0 && !state.grounded && !state.bounced
+}
+
+fn put(system: &mut System, at: u32, to: [f32; 3]) {
+    for (i, v) in to.iter().enumerate() {
+        system.memory.write32(at + i as u32 * 4, v.to_bits());
+    }
+}
+
+fn is(system: &mut System, at: u32, text: &str) -> bool {
+    system.memory.mapping_at(at).is_some() && text.bytes().chain([0]).enumerate().all(|(i, c)| system.memory.read8(at + i as u32) == c)
+}
+
+/// the enemy in play that is nearest to a place: the game marks them w/ a body that is hit and another that attacks
+fn enemy(system: &mut System, near: [f32; 3]) -> Option<u32> {
+    let application = pointer(system, APPLICATION)?;
+    let scene = pointer(system, application + 0x54)?;
+    let actors = pointer(system, scene + 0x3C)?;
+    system.memory.mapping_at(actors + 0x10)?;
+    let count = system.memory.read32(actors + 0xC);
+    let list = pointer(system, actors + 0x10)?;
+    let actor = actor(system)?;
+    let own = pointer(system, actor + 0xE4)?;
+    let mut best: Option<(f32, u32)> = None;
+    for i in 0..count.min(0x600) {
+        let Some(one) = pointer(system, list + i * 4) else { continue };
+        // out of play or far off screen
+        if one == own || system.memory.read32(one) == THROWN || system.memory.read16(one + 0x54) != 0 {
+            continue;
+        }
+        let Some(pose) = pointer(system, one + 0x14) else { continue };
+        let by = [4, 8, 12].iter().enumerate().map(|(i, o)| f32::from_bits(system.memory.read32(pose + o)) - near[i]).collect::<Vec<_>>();
+        let far = by[0].hypot(by[2]);
+        if far > HOMING_REACH || by[1].abs() > 400.0 || best.is_some_and(|(nearest, _)| far > nearest) {
+            continue;
+        }
+        let Some(sensors) = pointer(system, one + 0x30) else { continue };
+        let (n, Some(first)) = (system.memory.read32(sensors), pointer(system, sensors + 8)) else { continue };
+        let (mut body, mut attack) = (false, false);
+        for j in 0..n.min(8) {
+            let Some(sensor) = pointer(system, first + j * 4) else { continue };
+            let (name, kind) = (system.memory.read32(sensor), system.memory.read32(sensor + 4));
+            body |= kind == 4 && is(system, name, "Body");
+            attack |= matches!(kind, 4 | 6) && is(system, name, "Attack");
+        }
+        if body && attack {
+            best = Some((far, one));
+        }
+    }
+    log::debug!("odyssey: after {best:?}");
+    best.map(|(_, one)| one)
+}
+
+/// the power-up's own boomerang is on its way
+fn away(system: &mut System) -> bool {
+    let Some(keeper) = boomerang(system).and_then(|at| pointer(system, at - THROWN_AT + 0x2C)) else { return false };
+    let phase = match system.memory.read32(keeper + 8) {
+        0 => system.memory.read32(keeper + 4),
+        next => next,
+    };
+    !matches!(phase, 0 | IDLE | LYING)
+}
+
+/// the boomerang's phases that matter: in the hand and at the far end
+const IDLE: u32 = 0x003E_F234;
+const FLY: u32 = 0x003E_F238;
+const HOME: u32 = 0x003E_F244;
+const DROPPED: u32 = 0x003E_F250;
+const FELL: u32 = 0x003E_F254;
+const LYING: u32 = 0x003E_F260;
+const BRAKE: u32 = 0x003E_F23C;
+/// from the game's boomerang to its position, and how far to the side the throwing hand is
+const THROWN_AT: u32 = 0xCC;
+/// the byte that says it isn't there, and the game's function that brings it
+const GONE: u32 = 0x54;
+/// the game's own way to put it away
+const PUT_AWAY: u32 = 0x0027_D250;
+const APPEAR: u32 = 0x0016_19C0;
+/// the step of Odyssey's throw he leaves the hand with
+const LEAVES: u32 = 6;
+/// from the player to what does his throws, a word it's known by, and its byte for one in the air
+const THROWS_AT: u32 = 0x58;
+const THROWS_KIND: u32 = 0x003F_0F80;
+const MAY_THROW: u32 = 0x6D;
+/// how fast a pound comes down
+const POUND_FALL: f32 = -90.0;
+const HAND: f32 = 50.0;
+/// the table of the game's boomerang
+const THROWN: u32 = 0x003C_B000;
+
+/// where the thrown thing's position is
+fn boomerang(system: &mut System) -> Option<u32> {
+    let actor = actor(system)?;
+    let thrown = pointer(system, actor + 0xE4)?;
+    system.memory.mapping_at(thrown + 0xE8)?;
+    Some(thrown + 0x10 + THROWN_AT)
+}
+
+pub(crate) fn actor(system: &mut System) -> Option<u32> {
+    let application = pointer(system, APPLICATION)?;
+    pointer(system, application + 0x5C)
+}
+
+/// what the game plays when a boomerang is thrown
+const THROWS: [&str; 2] = ["Boomerang", "DashSign"];
+
+/// the game's own functions: showing an animation over the one its move plays, and back to that
+const SHOW: u32 = 0x0014_F1F0;
+const SHOW_OWN: u32 = 0x0014_F010;
+const SAFE_STRING: u32 = 0x003D_9C3C;
+
+/// puts one of the clips in the place of the game's throws, which start by themselves a step after the press
+fn lend(system: &mut System, state: &mut Odyssey, name: &str) {
+    give_back(system, state);
+    let Some((_, _, at)) = player(system) else { return };
+    if state.clips.is_empty() {
+        state.clips = crate::poses::parse(include_str!("poses.txt"));
+    }
+    let Some(clip) = state.clips.iter().find(|clip| clip.name == name).cloned() else { return };
+    // the suit changes with the throw, so every one of them gets it
+    let animator = at - 0x38;
+    let mut models = models(system, animator);
+    if let Some(suits) = pointer(system, animator + 8) {
+        for suit in 0..8 {
+            if let Some(model) = pointer(system, suits + suit * 4 + 0x10).filter(|model| !models.contains(model)) {
+                models.push(model);
+            }
+        }
+    }
+    for own in THROWS {
+        let lent = state.poses.lend(system, &models, &clip, own);
+        for &(entry, clip, _) in &lent {
+            system.memory.write32(entry, clip);
+        }
+        log::debug!("odyssey: {name} in place of {own}, {} of {} models", lent.len(), models.len());
+        state.lent.extend(lent);
+    }
+}
+
+fn give_back(system: &mut System, state: &mut Odyssey) {
+    for (entry, mine, own) in std::mem::take(&mut state.lent) {
+        if system.memory.mapping_at(entry).is_some() && system.memory.read32(entry) == mine {
+            system.memory.write32(entry, own);
+        }
+    }
+}
+
+/// the player's own model and the one of the suit he wears
+fn models(system: &mut System, animator: u32) -> Vec<u32> {
+    let mut models = vec![system.memory.read32(animator + 4)];
+    if let Some(suits) = pointer(system, animator + 8) {
+        let suit = system.memory.read32(suits + 0x2C);
+        models.extend((suit < 8).then(|| pointer(system, suits + suit * 4 + 0x10)).flatten());
+    }
+    models
+}
+
+/// a page of memory to hand things to the game's functions in
+fn page(system: &mut System, state: &mut Odyssey) {
+    if state.page == 0 || system.memory.mapping_at(state.page).is_none() {
+        let Some(block) = system.memory.phys.allocate_top(crate::memory::MemoryRegion::System, 0x1000) else {
+            state.page = 0;
+            return;
+        };
+        state.page = system.kernel.linear_base + (block.addr - zakuro_common::memory_map::FCRAM_PADDR);
+        system.memory.map(state.page, block.addr, 0x1000, crate::memory::Permission::RW, crate::memory::MemoryState::Continuous);
+    }
+}
+
+/// shows an animation over the one of the game's move, one of the clips here or else the game's by that name, "" ends it
+pub fn show(system: &mut System, state: &mut Odyssey, name: &'static str) {
+    if state.shown == name {
+        return;
+    }
+    let Some((_, _, at)) = player(system) else { return };
+    let animator = at - 0x38;
+    // the function that shows one is the game's only when it looks like it
+    if system.memory.read32(SHOW) != 0xE92D_4030 || system.memory.read32(SHOW_OWN) != 0xE92D_4070 {
+        return;
+    }
+    state.shown = name;
+    if name.is_empty() {
+        if system.memory.read8(animator + 0x14) == 1 {
+            if let Err(error) = system.call_guest(SHOW_OWN, &[animator], 200_000) {
+                log::warn!("odyssey: {error}");
+            }
+        }
+        return;
+    }
+    page(system, state);
+    if state.page == 0 {
+        return;
+    }
+    if state.clips.is_empty() {
+        state.clips = crate::poses::parse(include_str!("poses.txt"));
+    }
+    let own = {
+        // another of mine stands in for one only the real animations have
+        let instead = match name {
+            "Bounce" => "Flip",
+            "SwimDash" => "Slide",
+            _ => name,
+        };
+        let find = |name: &str| state.clips.iter().find(|clip| clip.name == name);
+        find(name).or_else(|| find(instead)).cloned()
+    };
+    // the game's own jump without the real one
+    let mut game = if name == "BounceAir" { "Jump" } else { name };
+    let mut borrowed = Vec::new();
+    if let Some(clip) = &own {
+        let models = models(system, animator);
+        borrowed = state.poses.prepare(system, &models, clip);
+        if borrowed.is_empty() {
+            return;
+        }
+        for &(entry, clip, _) in &borrowed {
+            system.memory.write32(entry, clip);
+        }
+        game = crate::poses::BORROWED;
+    }
+    let mut bytes = game.as_bytes().to_vec();
+    bytes.push(0);
+    // a string of the game's: its table of functions, then the text
+    system.memory.write_bytes(state.page + 0x10, &bytes);
+    system.memory.write32(state.page, SAFE_STRING);
+    system.memory.write32(state.page + 4, state.page + 0x10);
+    if let Err(error) = system.call_guest(SHOW, &[animator, state.page], 200_000) {
+        log::warn!("odyssey: {error}");
+    }
+    for (entry, _, before) in borrowed {
+        system.memory.write32(entry, before);
+    }
+}

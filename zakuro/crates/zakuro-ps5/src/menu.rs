@@ -20,8 +20,12 @@ const TOAST: f64 = 4.0;
 pub const CHEATS: usize = 0;
 pub const DISPLAY: usize = 1;
 pub const CONTROLS: usize = 2;
-pub const SAVE_STATES: usize = 3;
-pub const TABS: [&str; 5] = ["Cheats", "Display", "Controls", "Save states", "App settings"];
+pub const ODYSSEY: usize = 3;
+pub const SAVE_STATES: usize = 4;
+pub const APP: usize = 5;
+/// the pages of teleports, leftovers, the way out when stuck and what Nintendo left, from there on
+pub const BACKSTAGE: usize = 6;
+pub const TABS: [&str; 10] = ["Cheats", "Display", "Controls", "Odyssey (beta)", "Save states", "App", "Teleport", "Leftovers", "Debug", "For nerds"];
 
 pub struct Menu {
     ctx: egui::Context,
@@ -165,14 +169,14 @@ impl Menu {
         let picked = Color32::from_rgb(120, 230, 120);
         egui::Window::new(RichText::new("Super Mario 3D Land").size(22.0).color(Color32::WHITE))
             .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .fixed_size(egui::vec2(760.0, 0.0))
+            .fixed_size(egui::vec2(880.0, 0.0))
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("L1 <").size(15.0).color(Color32::from_gray(150)));
                     for (i, name) in TABS.iter().enumerate() {
-                        let text = RichText::new(*name).size(17.0);
+                        let text = RichText::new(*name).size(15.5);
                         ui.label(if i == self.tab { text.color(picked).underline() } else { text.color(Color32::from_gray(170)) });
                     }
                     ui.label(RichText::new("> R1").size(15.0).color(Color32::from_gray(150)));
@@ -181,6 +185,9 @@ impl Menu {
                 let mut note = "";
                 if self.rows.is_empty() {
                     ui.label(RichText::new("Nothing here for this game.").size(17.0).color(Color32::from_gray(200)));
+                }
+                if self.row > 10 {
+                    ui.label(RichText::new("   more above").size(13.0).color(Color32::from_gray(140)));
                 }
                 // a long tab scrolls w/ the row picked
                 let first = self.row.saturating_sub(10);
@@ -199,6 +206,9 @@ impl Menu {
                     if at {
                         note = &row.note;
                     }
+                }
+                if self.rows.len() > first + 11 {
+                    ui.label(RichText::new("   more below").size(13.0).color(Color32::from_gray(140)));
                 }
                 ui.separator();
                 ui.label(RichText::new(note).size(15.0).color(Color32::from_gray(190)));

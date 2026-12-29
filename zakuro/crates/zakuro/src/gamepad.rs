@@ -1,6 +1,7 @@
 //! game controllers, any the system knows, read thru gilrs,
 //! plus the Switch's Pro Controller on macOS read from its reports, see pro_controller
 
+use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};
 use gilrs::{Axis, Button, EventType, Gamepad, Gilrs};
 use zakuro_core::services::hid::{InputState, PadState};
 
@@ -18,6 +19,8 @@ pub struct Gamepads {
     pro: Controllers,
     /// the buttons they held at the last poll, to tell which got pressed since
     pro_held: Vec<Button>,
+    /// the shaking going on, it ends when this is let go
+    shaking: Option<Effect>,
 }
 
 /// is gilrs's reading of a controller left out, a Pro Controller's while one is read from its reports
@@ -30,7 +33,7 @@ impl Gamepads {
         let gilrs = Gilrs::new()
             .inspect_err(|error| log::warn!("controllers are not available, {error}"))
             .ok();
-        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new() }
+        Gamepads { gilrs, buttons, pro: Controllers::new(), pro_held: Vec::new(), shaking: None }
     }
 
     pub fn set_buttons(&mut self, buttons: PadButtons) {
@@ -57,6 +60,28 @@ impl Gamepads {
         pressed.extend(held.iter().filter(|button| !self.pro_held.contains(button)));
         self.pro_held = held;
         pressed
+    }
+
+    /// shakes every controller that can
+    pub fn shake(&mut self, shake: zakuro_core::rumble::Shake) {
+        let Some(gilrs) = &mut self.gilrs else { return };
+        let pads: Vec<_> = gilrs.gamepads().filter(|(_, pad)| pad.is_ff_supported()).map(|(id, _)| id).collect();
+        self.shaking = None;
+        if pads.is_empty() {
+            return;
+        }
+        let ticks = Ticks::from_ms(shake.ms);
+        let scheduling = Replay { play_for: ticks, ..Default::default() };
+        let effect = EffectBuilder::new()
+            .add_effect(BaseEffect { kind: BaseEffectType::Strong { magnitude: u16::from(shake.big) * 257 }, scheduling, ..Default::default() })
+            .add_effect(BaseEffect { kind: BaseEffectType::Weak { magnitude: u16::from(shake.small) * 257 }, scheduling, ..Default::default() })
+            .repeat(Repeat::For(ticks))
+            .gamepads(&pads)
+            .finish(gilrs);
+        match effect.and_then(|effect| effect.play().map(|()| effect)) {
+            Ok(effect) => self.shaking = Some(effect),
+            Err(error) => log::debug!("no shaking, {error}"),
+        }
     }
 
     /// does a controller hold button down

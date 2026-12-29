@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use crate::pad_button::Button;
+use zakuro_core::backstage::Page;
 use zakuro_core::System;
 
 /// how long X is held to open it, a tap still goes to the game
@@ -281,22 +282,45 @@ pub enum Tab {
     #[default]
     Cheats,
     Display,
+    Odyssey,
+    Controls,
     TestSpots,
     SaveStates,
+    Backstage(Page),
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Cheats, Tab::Display, Tab::TestSpots, Tab::SaveStates];
+    /// a game's tabs, `land`: it's Super Mario 3D Land
+    pub fn all(land: bool) -> Vec<Tab> {
+        let mut tabs = vec![Tab::Cheats, Tab::Display];
+        if land {
+            tabs.extend([Tab::Controls, Tab::Odyssey]);
+        }
+        tabs.push(Tab::SaveStates);
+        if land {
+            tabs.extend(Page::ALL.map(Tab::Backstage));
+        }
+        tabs
+    }
 
     pub fn name(self) -> &'static str {
         match self {
             Tab::Cheats => "Cheats",
             Tab::Display => "Display",
+            Tab::Odyssey => "Odyssey (beta)",
+            Tab::Controls => "Controls",
+            Tab::Backstage(page) => page.name(),
             Tab::TestSpots => "Test spots",
             Tab::SaveStates => "Save states",
         }
     }
 }
+
+/// what can be had or left w/ the moves
+pub const EXTRAS: [&str; 5] = ["Cappy", "Quicker pipes", "Odyssey sounds", "Cappy with every power-up", "Cappy collects coins"];
+/// the choices on the Odyssey tab
+pub const MOVES: [&str; 3] = ["Off", "Simple", "Real Odyssey (your files)"];
+pub const CAMERAS: [&str; 3] = ["The game's own", "Free", "Behind Mario"];
 
 /// one line of a tab: what it is, its value when it has one (d-pad left and right change it), and a note shown when it's picked
 #[derive(Debug, Clone, Default)]
@@ -327,6 +351,8 @@ pub struct PadPanel {
     pub row: usize,
     /// since when X is held, till it opens or is let go
     pub x_down: Option<Instant>,
+    /// it's Super Mario 3D Land's
+    pub land: bool,
 }
 
 /// what the menu shows, taken from the app each frame: each tab's rows, and where the game is
@@ -343,15 +369,16 @@ impl PadPanel {
 
     /// a button pressed while it's open, rows is how many rows the open tab has
     pub fn button(&mut self, button: Button, rows: usize) -> Option<Press> {
-        let tabs = Tab::ALL.len();
-        let at = Tab::ALL.iter().position(|&tab| tab == self.tab).unwrap_or(0);
+        let all = Tab::all(self.land);
+        let tabs = all.len();
+        let at = all.iter().position(|&tab| tab == self.tab).unwrap_or(0);
         match button {
             Button::RightTrigger => {
-                self.tab = Tab::ALL[(at + 1) % tabs];
+                self.tab = all[(at + 1) % tabs];
                 self.row = 0;
             }
             Button::LeftTrigger => {
-                self.tab = Tab::ALL[(at + tabs - 1) % tabs];
+                self.tab = all[(at + tabs - 1) % tabs];
                 self.row = 0;
             }
             Button::DPadUp if rows > 0 => self.row = (self.row + rows - 1) % rows,
@@ -377,11 +404,11 @@ impl PadPanel {
         let accent = Color32::from_rgb(255, 200, 60);
         egui::Area::new(egui::Id::new("pad panel")).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).interactable(false).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).inner_margin(14.0).show(ui, |ui| {
-                ui.set_min_width(460.0);
+                ui.set_width(if self.land { 760.0 } else { 560.0 });
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("LB ◀").weak());
-                    for tab in Tab::ALL {
-                        let text = RichText::new(tab.name()).size(18.0);
+                    for tab in Tab::all(self.land) {
+                        let text = RichText::new(tab.name()).size(if self.land { 15.0 } else { 18.0 });
                         ui.label(if tab == self.tab { text.strong().color(accent).underline() } else { text.weak() });
                     }
                     ui.label(RichText::new("▶ RB").weak());

@@ -601,6 +601,23 @@ pub struct Settings {
     pub widescreen_3d: bool,
     /// the screens arranged by what the game shows, see smart_layout, meant to be turned on for a game
     pub smart_layout: bool,
+    /// Mario moves like in Odyssey in Super Mario 3D Land: 0 no, 1 yes, 2 yes and w/ the player's own Odyssey files
+    pub odyssey_moves: u8,
+    /// the folder w/ those files
+    pub odyssey_files: Option<PathBuf>,
+    /// w/ those moves: Cappy, quicker pipes and Odyssey's sounds
+    pub odyssey_cappy: bool,
+    pub odyssey_pipes: bool,
+    pub odyssey_sounds: bool,
+    pub odyssey_every_powerup: bool,
+    /// Cappy picks up coins and items
+    pub cappy_collects: bool,
+    /// LB and LT in each other's place in that game, RB and RT too
+    pub swap_shoulders: bool,
+    /// the controller shakes in that game
+    pub vibration: bool,
+    /// a camera on the right stick there: 0 the game's own, 1 free, 2 behind Mario
+    pub free_camera: u8,
     /// the name the player goes by in rooms, the console's own too
     pub nickname: String,
     /// the number that tells this console apart over local wireless, made once
@@ -652,6 +669,16 @@ impl Default for Settings {
             invert_gyro_y: false,
             widescreen_3d: true,
             smart_layout: false,
+            odyssey_moves: 0,
+            odyssey_files: None,
+            odyssey_cappy: true,
+            odyssey_pipes: false,
+            odyssey_sounds: false,
+            odyssey_every_powerup: false,
+            cappy_collects: true,
+            swap_shoulders: false,
+            vibration: false,
+            free_camera: 0,
             nickname: String::new(),
             console_id: 0,
             room_address: String::new(),
@@ -770,7 +797,7 @@ fn path() -> Option<PathBuf> {
     } else {
         var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|home| home.join(".config")))
     };
-    dir.map(|dir| dir.join("zakuro").join("settings.toml"))
+    dir.map(|dir| dir.join("zakuro").join("3d-land-settings.toml"))
 }
 
 #[cfg(test)]

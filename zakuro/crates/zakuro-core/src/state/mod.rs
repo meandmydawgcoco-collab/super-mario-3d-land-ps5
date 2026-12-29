@@ -90,6 +90,15 @@ fn images(system: &System) -> Images {
 impl System {
     /// the console as it is between frames, as a save state
     pub fn save_state(&mut self) -> Result<Vec<u8>, String> {
+        // a map that leads somewhere else isn't saved that way, nobody would be there to put it right
+        let led = crate::rooms::lay_down(self);
+        crate::odyssey::settle(self);
+        let saved = self.saved_state();
+        crate::rooms::take_up(self, led);
+        saved
+    }
+
+    fn saved_state(&mut self) -> Result<Vec<u8>, String> {
         // what the host GPU drew comes down first, so memory holds all of it
         let linear_base = self.kernel.linear_base;
         self.gpu.write_back_all(&mut GuestMemory { memory: &mut self.memory, linear_base, writes: 0 });
@@ -119,6 +128,7 @@ impl System {
                 .iter()
                 .filter(|cheat| cheat.builtin && !cheat.overwrote.is_empty())
                 .map(|cheat| (cheat.name.clone(), cheat.overwrote.clone()))
+                .chain(odyssey(crate::odyssey::words(self)))
                 .collect(),
         };
         let saved = SavedRef {
@@ -206,6 +216,8 @@ impl System {
             }
         }
         self.gpu.load_state(&saved.gpu)?;
+        self.rooms = Default::default();
+        self.backstage.forget();
         let console = saved.console;
         self.exited = console.exited;
         self.broke = console.broke;
@@ -223,6 +235,10 @@ impl System {
         self.recompiled_instructions = console.recompiled_instructions;
         // an enhancement that's off now but was on when the state was saved puts back what it overwrote at the next frame
         let mut overwrote: std::collections::HashMap<String, BTreeMap<u32, Overwrote>> = console.enhancements.into_iter().collect();
+        // Odyssey's moves and the free camera, on or off now, know what they left in the state's memory
+        let words: Vec<u8> = overwrote.remove(ODYSSEY).map_or_else(Vec::new, |bytes| bytes.values().map(|byte| byte.original).collect());
+        let words: Vec<u32> = words.chunks_exact(4).map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]])).collect();
+        crate::odyssey::from_words(self, &words);
         for cheat in self.cheats.iter_mut().filter(|cheat| cheat.builtin) {
             cheat.overwrote = overwrote.remove(&cheat.name).unwrap_or_default();
         }
@@ -233,6 +249,14 @@ impl System {
         self.undefined_seen.clear();
         Ok(())
     }
+}
+
+/// the words of Odyssey's moves, among the enhancements so states from before them still load
+const ODYSSEY: &str = "Odyssey's moves";
+
+fn odyssey(words: Vec<u32>) -> Option<(String, BTreeMap<u32, Overwrote>)> {
+    let bytes = words.iter().flat_map(|word| word.to_le_bytes()).zip(0..).map(|(byte, at)| (at, Overwrote { original: byte, wrote: 0 })).collect();
+    (!words.is_empty()).then(|| (ODYSSEY.to_owned(), bytes))
 }
 
 /// a part of the file, its length in LZ4 and its bytes in LZ4

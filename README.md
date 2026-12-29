@@ -36,15 +36,42 @@ If a file is missing or didn't copy fully, the app says so in a PS5 notification
   world map's lower screen shows small beside the map, and menus show both screens. Or pick a fixed layout.
 - **A menu on the touchpad click**: cheats (game speed, infinite lives, stop the clock), display, controls, save states and the app's settings (resolution, picture
   filter, volume, language, button layout and more).
+- **Super Mario Odyssey moves (beta)**: see below. Off until you turn them on.
+- **Teleport, Leftovers, Debug and For nerds** in the same menu: go to any level or spot, visit a room with 18 things that sit in
+  the game's files but in almost none of its levels (made from your own copy), get unstuck, and read what odd things Nintendo left in the game.
+- **Swap L1/R1 and L2/R2** if you'd rather crouch with the triggers.
+
+## Odyssey moves (beta)
+
+> **Beta:** only this Odyssey part is in beta. It's new, so expect a rough edge here and there. With it off, the game plays exactly as it is.
+
+Click the touchpad and go to the **Odyssey (beta)** tab. You can change these any time, also in a level.
+
+| Option | What it does |
+| --- | --- |
+| **Mario moves like in Odyssey** | **Off**, **Simple** (animations made for this port, no other files needed) or **Real Odyssey** (Mario's real animations and the real Cappy, from your own copy of Super Mario Odyssey) |
+| **Camera** | The game's own, Free, or Behind Mario: the right stick turns it |
+| **Cappy** | Off keeps the cap on Mario's head, all the other moves stay |
+| **Quicker pipes** | Roll or ground pound into a pipe to go straight in |
+| **Odyssey sounds** | Mario's moves, Cappy, pipes and water sound like in Odyssey. Needs `SoundData` in your files |
+| **Cappy with every power-up** | With a power-up on, Triangle throws Cappy and Square stays the power-up's own |
+| **Cappy collects** | On, he brings back the coins, Star Medals and items he flies through |
+
+**Real Odyssey** needs `ObjectData` (and `SoundData` for the sounds) from your own dump of Super Mario Odyssey, in
+`/data/homebrew/PPSA93190/zakuro-data/odyssey/`. None of its files are in this repository or its releases.
+
+Not included: capturing enemies, picking things up, 8-bit pipes and two-player Cappy. The controller doesn't vibrate on the PS5.
 
 ## Status
 
-A first version, tested on one PS5 (jailbroken, homebrew installed to `/data/homebrew/PPSA93190`):
+Tested on one PS5 (jailbroken, homebrew installed to `/data/homebrew/PPSA93190`):
 
 - World 1-1 and 12 more levels from worlds 1 to 8 (cave, desert, underwater, ghost house, airship, Bowser's castles) ran
   for about a minute and a half each at 4K, at about 60 frames a second, without a crash.
-- **Not tested yet:** boss fights, the later parts of levels, whole play sessions of an hour or more, the right stick's
-  camera and "always run" on a real controller.
+- With the Odyssey moves and the camera behind Mario: seven levels at 1440p and three of them at 4K, about a minute each,
+  also at about 60 frames a second without a crash.
+- **Not tested yet:** the later parts of most levels, whole play sessions of an hour or more, and "always run" and the
+  swapped shoulder buttons on a real controller.
 - **One open bug:** after changing the screen shape on the world map, the picture was once seen switching between wide
   and the 3DS's shape during jumps. It hasn't been reproduced. If you see it, please open an issue.
 

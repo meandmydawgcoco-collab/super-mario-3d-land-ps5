@@ -82,6 +82,38 @@ fn main() {
         system.enable_profiler();
     }
 
+    // ZAKURO_ODYSSEY=1 turns on Odyssey-style movement in Super Mario 3D Land
+    system.odyssey.enabled = std::env::var("ZAKURO_ODYSSEY").is_ok();
+    // ZAKURO_SMO=folder w/ the player's own Odyssey files: their animations and Cappy
+    let smo = std::env::var("ZAKURO_SMO").ok().map(std::path::PathBuf::from);
+    if smo.is_some() && system.odyssey.enabled {
+        if let Err(error) = zakuro_core::odyssey::set(&mut system, zakuro_core::odyssey::Moves::Files, smo.as_deref()) {
+            println!("Odyssey's files: {error}");
+        }
+    }
+    // ZAKURO_EXTRAS="1011": Cappy, quick pipes, Odyssey's sounds, Cappy w/ every power-up
+    if let Ok(extras) = std::env::var("ZAKURO_EXTRAS") {
+        let on = |i: usize| extras.as_bytes().get(i) == Some(&b'1');
+        system.odyssey.extras = zakuro_core::odyssey::Extras { cappy: on(0), pipes: on(1), sounds: on(2), suits: on(3), collects: std::env::var("ZAKURO_COLLECTS").map_or(true, |s| s != "0") };
+    }
+    // ZAKURO_ODYSSEY_AT="2000:0,2040:2" changes it on the way: 0 off, 1 on, 2 w/ the files
+    let odyssey_at: Vec<(u64, u8)> = std::env::var("ZAKURO_ODYSSEY_AT").map_or_else(|_| Vec::new(), |list| list.split(',').filter_map(|part| part.split_once(':')).map(|(at, to)| (at.parse().unwrap(), to.parse().unwrap())).collect());
+    // ZAKURO_POSES=file tries poses out before they go into poses.txt
+    if let Ok(file) = std::env::var("ZAKURO_POSES") {
+        system.odyssey.clips = zakuro_core::poses::parse(&std::fs::read_to_string(file).unwrap());
+    }
+    // ZAKURO_ANIM="60:CannonFly,90:" shows Mario's animations from those frames in the level
+    if let Ok(list) = std::env::var("ZAKURO_ANIM") {
+        for (at, name) in list.split(',').filter_map(|part| part.split_once(':')) {
+            system.odyssey.tries.push((at.parse().unwrap(), Box::leak(name.to_owned().into_boxed_str())));
+        }
+    }
+    // ZAKURO_FREECAM=1 frees its camera, 2 keeps it behind Mario
+    system.freecam.mode = match std::env::var("ZAKURO_FREECAM").as_deref() {
+        Ok("1") => zakuro_core::freecam::Mode::Free,
+        Ok("2") => zakuro_core::freecam::Mode::Behind,
+        _ => Default::default(),
+    };
     // ZAKURO_ENHANCE="60 FPS" turns on the game's enhancements by name (comma separated)
     // ZAKURO_ENHANCE_OFF_AT=frame turns them all off there, like a player would in the cheats window
     let enhance = std::env::var("ZAKURO_ENHANCE").unwrap_or_default();
@@ -148,6 +180,17 @@ fn main() {
     let mut frame_times = Vec::with_capacity(frames as usize);
     let mut outcome = FrameOutcome::Completed;
     let mut executed = 0u64;
+    let pokes: Vec<(u64, u64, u32, u32, u32)> = std::env::var("ZAKURO_POKE")
+        .iter()
+        .flat_map(|spec| spec.split(';').map(str::to_owned).collect::<Vec<_>>())
+        .filter_map(|poke| {
+            let mut parts = poke.split(':');
+            let (from, to) = parts.next()?.split_once('-')?;
+            let addr = u32::from_str_radix(parts.next()?, 16).ok()?;
+            let size = parts.next()?.parse().ok()?;
+            Some((from.parse().ok()?, to.parse().ok()?, addr, size, u32::from_str_radix(parts.next()?, 16).ok()?))
+        })
+        .collect();
     // refreshes that showed an in between picture, for frame interpolation
     let mut betweens = 0u64;
 
@@ -160,6 +203,7 @@ fn main() {
 
     // scripted way to reach a given screen reproducibly
     // ZAKURO_INPUT=`300:A,420:DOWN+A` holds each listed button from that frame for a few frames, `500:@160x180` touches the bottom screen
+    let exact: Option<u64> = std::env::var("ZAKURO_EXACT").ok().and_then(|from| from.parse().ok());
     let script = std::env::var("ZAKURO_INPUT")
         .map(|spec| parse_input_script(&spec))
         .unwrap_or_default();
@@ -178,6 +222,14 @@ fn main() {
     // everything the console played, written to a WAV at the end, ZAKURO_WAV=/tmp/zakuro.wav
     let wav = std::env::var("ZAKURO_WAV").ok();
     let mut audio: Vec<[i16; 2]> = Vec::new();
+
+    // ZAKURO_MOVIE=from:to:C:/file films the top screen over those frames w/ ffmpeg, file.mp4 and its sound file.wav
+    let movie: Option<(u64, u64, String)> = std::env::var("ZAKURO_MOVIE").ok().and_then(|spec| {
+        let mut parts = spec.splitn(3, ':');
+        Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.to_owned()))
+    });
+    let mut film: Option<std::process::Child> = None;
+    let mut heard: Vec<[i16; 2]> = Vec::new();
 
     // reads both screens after every frame like a window showing them does, to time a run like one
     // ZAKURO_PRESENT=1, or ZAKURO_PRESENT=direct for a presenter sharing the renderer's device
@@ -219,6 +271,11 @@ fn main() {
     });
     let mut frame = first;
     while frame < frames {
+        if let Some(&(_, to)) = odyssey_at.iter().find(|(at, _)| *at == frame) {
+            use zakuro_core::odyssey::Moves;
+            let moves = [Moves::Game, Moves::Style, Moves::Files][usize::from(to)];
+            println!("frame {frame}: moves {moves:?}, {:?}", zakuro_core::odyssey::set(&mut system, moves, smo.as_deref()));
+        }
         if enhance_off_at == Some(frame) {
             for cheat in system.cheats.iter_mut().filter(|cheat| cheat.builtin && cheat.enabled) {
                 cheat.enabled = false;
@@ -272,11 +329,15 @@ fn main() {
         if let Some(replay) = &mut replay {
             system.set_input(replay.input(frame));
         } else if !script.is_empty() && !mashing {
-            let held = || script.iter().filter(|(start, ..)| (*start..*start + 6).contains(&frame));
+            // from ZAKURO_EXACT on an entry counts for its own frame only
+            let exact = exact.is_some_and(|from| frame >= from);
+            let held = || script.iter().filter(|(start, ..)| (*start..*start + if exact { 1 } else { 6 }).contains(&frame));
             let buttons = held().fold(PadState::empty(), |held, (_, buttons, _)| held | *buttons);
             let touch = held().find_map(|(.., touch)| *touch);
             // circle pad directions push it all the way
-            let axis = |plus: PadState, minus: PadState| buttons.contains(plus) as i8 as f32 - buttons.contains(minus) as i8 as f32;
+            // ZAKURO_STICK=0.5: only that far
+            let far = std::env::var("ZAKURO_STICK").ok().and_then(|far| far.parse::<f32>().ok()).filter(|_| frame > 2000).unwrap_or(1.0);
+            let axis = |plus: PadState, minus: PadState| (buttons.contains(plus) as i8 as f32 - buttons.contains(minus) as i8 as f32) * far;
             system.set_input(InputState {
                 buttons,
                 touch,
@@ -316,6 +377,82 @@ fn main() {
         let faults = system.memory.fault_summary().len();
         outcome = system.run_frame();
         executed = frame + 1;
+        // ZAKURO_POKE="1150-1200:16190168:1:3;..." holds a value (address and value in hex, 1, 2 or 4 bytes) in memory over those frames
+        for poke in pokes.iter().filter(|poke| (poke.0..=poke.1).contains(&executed)) {
+            use zakuro_cpu::Bus;
+            match poke.3 {
+                1 => system.memory.write8(poke.2, poke.4 as u8),
+                2 => system.memory.write16(poke.2, poke.4 as u16),
+                _ => system.memory.write32(poke.2, poke.4),
+            }
+        }
+        // ZAKURO_PUT=<frame>:x,y,z puts 3D Land's Mario somewhere, for four frames
+        if let Some((at, to)) = std::env::var("ZAKURO_PUT").ok().as_deref().and_then(|s| s.split_once(':')) {
+            if (0..4).contains(&(executed as i64 - at.parse::<i64>().unwrap_or(0))) {
+                use zakuro_cpu::Bus;
+                let block = [0x5C, 0x74, 0, 0].iter().fold(0x003E_23C4, |at, next| system.memory.read32(at) + next);
+                for (i, v) in to.split(',').filter_map(|v| v.parse::<f32>().ok()).enumerate() {
+                    system.memory.write32(block + 4 * i as u32, v.to_bits());
+                }
+            }
+        }
+        // ZAKURO_GOTO=<frame>:<stage>:<scenario>: the map leads there from then on
+        if let Some((at, to)) = std::env::var("ZAKURO_GOTO").ok().as_deref().and_then(|s| s.split_once(':')).and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.to_owned()))) {
+            if executed == at {
+                let (stage, scenario) = to.split_once(':').unwrap_or((&to, "1"));
+                println!("rooms: {:?}", zakuro_core::rooms::lead(&mut system, stage, scenario.parse().unwrap_or(1)));
+            }
+        }
+        // ZAKURO_THINGS=<frame>: what's in 3D Land's level
+        if std::env::var("ZAKURO_THINGS").ok().and_then(|s| s.parse::<u64>().ok()) == Some(executed) {
+            for (one, kind, at, names) in zakuro_core::rooms::things(&mut system) {
+                println!("thing {one:x} {kind:x} {at:.0?} {names:x?}");
+            }
+        }
+        // ZAKURO_RUMBLE=1 prints when the controller would shake
+        if std::env::var("ZAKURO_RUMBLE").is_ok() {
+            system.rumble.enabled = true;
+            zakuro_core::rumble::run(&mut system);
+            if let Some(shake) = system.rumble.take() {
+                println!("shake {executed} {shake:?}");
+            }
+        }
+        // ZAKURO_PAGE="<frame>:<page>:<row>:<step>;...": that row of the pages behind the scenes, picked at that frame. ZAKURO_MAP=from: it's the map between levels from then on
+        if let Ok(text) = std::env::var("ZAKURO_PAGE") {
+            use zakuro_core::backstage;
+            let level = system.memory.mapping_at(0x003E_23C4).is_some() && {
+                use zakuro_cpu::Bus;
+                let app = system.memory.read32(0x003E_23C4);
+                system.memory.mapping_at(app + 0x5C).is_some() && system.memory.read32(app + 0x5C) != 0
+            };
+            let map = !level && std::env::var("ZAKURO_MAP").ok().and_then(|s| s.parse::<u64>().ok()).is_some_and(|from| executed >= from);
+            backstage::run(&mut system, map);
+            for part in text.split(';') {
+                let n: Vec<i64> = part.split(':').filter_map(|n| n.parse().ok()).collect();
+                if let [at, page, row, step] = n[..] {
+                    if executed as i64 == at {
+                        let page = backstage::Page::ALL[page as usize];
+                        let data = std::env::var("ZAKURO_DATA").unwrap_or_default();
+                        for (i, line) in backstage::lines(&mut system, page, Some(std::path::Path::new(&data))).iter().enumerate() {
+                            println!("page {executed} {} {}{}: {:?} {}", page.name(), if i as i64 == row { ">" } else { "" }, i, line.value, line.label);
+                        }
+                        println!("page {executed}: said {:?}", if row < 0 { None } else { backstage::act(&mut system, page, row as usize, step as i32) });
+                    }
+                }
+            }
+        }
+        // ZAKURO_SUIT=<frame>:<n>: 3D Land's Mario wears that suit from then on
+        if let Some((at, suit)) = std::env::var("ZAKURO_SUIT").ok().as_deref().and_then(|s| s.split_once(':')).and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u32>().ok()?))) {
+            if executed == at {
+                use zakuro_cpu::Bus;
+                let block = [0x5C, 0x74, 0, 0].iter().fold(0x003E_23C4, |at, next| system.memory.read32(at) + next);
+                println!("suit: {:x} -> {suit}", system.memory.read32(block + 0x9C));
+                system.memory.write32(block + 0x9C, suit);
+                let suits = [0x5C, 0x74, 0x1CC, 8].iter().fold(0x003E_23C4, |at, next| system.memory.read32(at) + next);
+                let suits = system.memory.read32(suits);
+                println!("suit: model {} {:?}", system.memory.read32(suits + 0x2C), system.call_guest(0x0018_270C, &[suits, block + 0x9C], 9_000_000));
+            }
+        }
         betweens += system.shows_between() as u64;
         // which frame touched a new unmapped page
         if system.memory.fault_summary().len() != faults {
@@ -335,6 +472,27 @@ fn main() {
         frame_times.push(frame_start.elapsed());
         // taken each frame like the app does, otherwise piled up samples cost every audio frame a move of the whole queue
         let sound = system.take_audio();
+        if let Some((from, to, file)) = &movie {
+            if (*from..*to).contains(&executed) {
+                heard.extend(sound.iter().copied());
+                let (pixels, width, height) = system.read_screen_scaled(zakuro_common::Screen::Top);
+                let film = film.get_or_insert_with(|| {
+                    std::process::Command::new("ffmpeg")
+                        .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-r", "60", "-s", &format!("{width}x{height}"), "-i", "-"])
+                        .args(["-vf", "scale=1920:1080:flags=lanczos,setsar=1", "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", "-pix_fmt", "yuv420p", "-threads", "4"])
+                        .arg(format!("{file}.mp4"))
+                        .stdin(std::process::Stdio::piped())
+                        .spawn()
+                        .expect("ffmpeg")
+                });
+                std::io::Write::write_all(film.stdin.as_mut().unwrap(), &pixels).expect("film");
+            } else if executed == *to {
+                if let Some(mut film) = film.take() {
+                    drop(film.stdin.take());
+                    println!("film: {:?}, sound {:?}", film.wait(), write_wav(&format!("{file}.wav"), &heard));
+                }
+            }
+        }
         if wav.is_some() {
             audio.extend(sound);
         }

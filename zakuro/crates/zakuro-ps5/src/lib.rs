@@ -37,6 +37,9 @@ use std::ffi::{c_char, c_int};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime};
 
+use zakuro_core::backstage::{self, Page};
+use zakuro_core::freecam::Mode;
+use zakuro_core::odyssey::{self, Moves};
 use zakuro_core::ps5::{app, button, set_app, Effects, Extras, APP_ROWS};
 use zakuro_core::services::hid::{InputState, PadState};
 use zakuro_core::System;
@@ -71,10 +74,8 @@ const LAYOUTS: [(ScreenLayout, &str); 5] = [
 ];
 /// the top screen's shape: its width at 240 high
 const SHAPES: [(f32, &str); 3] = [(400.0, "Console"), (240.0 * 16.0 / 9.0, "16:9"), (560.0, "21:9")];
-/// Super Mario 3D Land EUR: its lives (16 bits) and the level's clock (22 to a second)
+/// Super Mario 3D Land EUR
 const LAND_EU: u64 = 0x0004_0000_0005_3F00;
-const LIVES: u32 = 0x1619_0162;
-const CLOCK: u32 = 0x1619_80C0;
 const SPEEDS: [u32; 3] = [1, 2, 4];
 
 /// the Display tab's settings, kept in <data>/mario-3d-land-ps5.txt, the desktop app's per-game ones
@@ -90,11 +91,25 @@ struct Display {
     camera: u8,
     /// L2 and R2 use the spare item
     item_button: bool,
+    /// Mario moves like in Odyssey: 0 no, 1 yes, 2 yes and w/ the files of the player's own copy
+    moves: u8,
+    /// a camera of its own on the right stick: 0 the game's, 1 free, 2 behind Mario
+    free_camera: u8,
+    /// w/ those moves: Cappy, quicker pipes and Odyssey's sounds
+    cappy: bool,
+    pipes: bool,
+    sounds: bool,
+    /// Cappy goes w/ every power-up
+    suits: bool,
+    /// Cappy picks up coins and items
+    collects: bool,
+    /// L1 and L2 in each other's place, R1 and R2 too
+    swap: bool,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Display { smart: true, layout: 0, shape: 1, wide_3d: true, always_run: false, camera: 1, item_button: true }
+        Display { smart: true, layout: 0, shape: 1, wide_3d: true, always_run: false, camera: 1, item_button: true, moves: 0, free_camera: 0, cappy: true, pipes: false, sounds: false, suits: false, collects: true, swap: false }
     }
 }
 
@@ -115,19 +130,35 @@ impl Display {
             always_run: get("always_run").map_or(default.always_run, |value| value != 0),
             camera: get("camera_stick").unwrap_or(default.camera).min(2),
             item_button: get("item_button").map_or(default.item_button, |value| value != 0),
+            moves: get("odyssey_moves").unwrap_or(default.moves).min(2),
+            free_camera: get("free_camera").unwrap_or(default.free_camera).min(2),
+            cappy: get("odyssey_cappy").map_or(default.cappy, |value| value != 0),
+            pipes: get("odyssey_pipes").map_or(default.pipes, |value| value != 0),
+            sounds: get("odyssey_sounds").map_or(default.sounds, |value| value != 0),
+            suits: get("odyssey_every_powerup").map_or(default.suits, |value| value != 0),
+            collects: get("cappy_collects").map_or(default.collects, |value| value != 0),
+            swap: get("swap_shoulders").map_or(default.swap, |value| value != 0),
         }
     }
 
     fn save(&self, data_dir: &Path) {
         let text = format!(
-            "smart_layout = {}\nlayout = {}\ntop_shape = {}\nwidescreen_3d = {}\nalways_run = {}\ncamera_stick = {}\nitem_button = {}\n",
+            "smart_layout = {}\nlayout = {}\ntop_shape = {}\nwidescreen_3d = {}\nalways_run = {}\ncamera_stick = {}\nitem_button = {}\nodyssey_moves = {}\nfree_camera = {}\nodyssey_cappy = {}\nodyssey_pipes = {}\nodyssey_sounds = {}\nodyssey_every_powerup = {}\ncappy_collects = {}\nswap_shoulders = {}\n",
             u8::from(self.smart),
             self.layout,
             self.shape,
             u8::from(self.wide_3d),
             u8::from(self.always_run),
             self.camera,
-            u8::from(self.item_button)
+            u8::from(self.item_button),
+            self.moves,
+            self.free_camera,
+            u8::from(self.cappy),
+            u8::from(self.pipes),
+            u8::from(self.sounds),
+            u8::from(self.suits),
+            u8::from(self.collects),
+            u8::from(self.swap)
         );
         if let Err(error) = std::fs::write(Display::file(data_dir), text) {
             log::warn!("the display settings weren't saved: {error}");
@@ -145,6 +176,8 @@ struct Land {
     data_dir: Option<PathBuf>,
     program_id: u64,
     display: Display,
+    /// what the Odyssey tab says about the moves
+    odyssey_note: String,
     smart: smart_layout::Smart,
     /// the screens' arrangement to send the presenter, when it changed
     view: Option<(ScreenLayout, ScreenOrientation, f32)>,
@@ -155,12 +188,7 @@ struct Land {
     bottom_off: bool,
     speed: u32,
     place: Option<land::Place>,
-    /// the cheats: lives never go down, the level's clock stands still; w/ what they were last
-    keep_lives: bool,
-    stop_clock: bool,
-    lives: Option<u16>,
-    clock: Option<u32>,
-    menu_frames: u32,
+    cheats: land::Cheats,
     /// for the log (test builds): when the last 600 frames began, the last frame, and the longest one
     timing: Option<(Instant, Instant, f32, u32)>,
     frame: u64,
@@ -174,6 +202,8 @@ struct Land {
     /// (`<frames from now> <frames held> <buttons a+b|touch x y|stick x y>`, `repeat <every> <times>`)
     shots: Option<PathBuf>,
     shot_count: u64,
+    /// every how many frames, and from which to which
+    shot_when: (u64, u64, u64),
     press_dir: Option<PathBuf>,
     press_steps: Vec<PressStep>,
     press_checked: u64,
@@ -223,6 +253,7 @@ impl Extras for Land {
         self.program_id = system.title.as_ref().map_or(0, |title| title.program_id());
         self.data_dir = Some(data_dir.to_path_buf());
         self.display = Display::load(data_dir);
+        self.odyssey(system);
         self.speed = 1;
         self.slot = 1;
         self.refresh = true;
@@ -232,9 +263,12 @@ impl Extras for Land {
                 let _ = std::fs::create_dir_all(&dir);
                 log::info!("test: shots on, both screens saved to {} every 5 seconds", dir.display());
                 self.shots = Some(dir);
+                let text = std::fs::read_to_string(data_dir.join("shots")).unwrap_or_default();
+                let when: Vec<u64> = text.split_whitespace().filter_map(|word| word.parse().ok()).collect();
+                self.shot_when = if let [every, from, to] = when[..] { (every.max(1), from, to) } else { (300, 0, u64::MAX) };
             }
-            self.keep_lives = data_dir.join("cheats-on").is_file();
-            self.stop_clock = self.keep_lives;
+            self.cheats.keep_lives = data_dir.join("cheats-on").is_file();
+            self.cheats.stop_clock = self.cheats.keep_lives;
             self.press_dir = Some(data_dir.to_owned());
         }
         log::info!(
@@ -276,6 +310,9 @@ impl Extras for Land {
             *input = InputState::default();
             return;
         }
+        if self.display.swap {
+            backstage::swap_shoulders(&mut input.buttons);
+        }
         // the right stick's click: both screens side by side in the smart layout, and back
         if pressed & button::R3 != 0 {
             self.inset = !self.inset;
@@ -295,6 +332,8 @@ impl Extras for Land {
         if matches!(self.place, Some(land::Place::Level { .. })) {
             // the D-pad turns the camera a step at a time, the only way on a 3DS: the right stick does it too
             let turn = match self.display.camera {
+                // the free camera has the stick, and turns it its own way
+                _ if system.freecam.mode != Mode::Off => 0.0,
                 0 => 0.0,
                 1 => input.c_stick_x,
                 _ => -input.c_stick_x,
@@ -304,12 +343,15 @@ impl Extras for Land {
             } else if turn < -0.5 {
                 input.buttons |= PadState::LEFT;
             }
+            if system.freecam.mode != Mode::Off && self.display.camera == 2 {
+                input.c_stick_x = -input.c_stick_x;
+            }
             // the spare item's used by touching it
             if self.display.item_button && input.buttons.intersects(PadState::ZL | PadState::ZR) && input.touch.is_none() {
                 input.touch = Some(land::ITEM);
             }
             // always run: X held, Y still throws and spins, and X itself lets go of it, to walk
-            if self.display.always_run {
+            if self.display.always_run && !system.odyssey.enabled {
                 input.buttons.toggle(PadState::X);
             }
         }
@@ -333,7 +375,7 @@ impl Extras for Land {
 
     fn frame(&mut self, system: &mut System, frame: u64, effects: &mut Effects) {
         self.frame = frame;
-        if let Some(dir) = self.shots.as_ref().filter(|_| frame % 300 == 0) {
+        if let Some(dir) = self.shots.as_ref().filter(|_| frame % self.shot_when.0.max(1) == 0 && (self.shot_when.1..self.shot_when.2).contains(&frame)) {
             let n = self.shot_count;
             self.shot_count += 1;
             for (screen, name) in [(zakuro_common::Screen::Top, "top"), (zakuro_common::Screen::Bottom, "bottom")] {
@@ -362,7 +404,8 @@ impl Extras for Land {
         } else if std::mem::take(&mut self.refresh) {
             self.plain_layout();
         }
-        self.cheat_frame(system);
+        self.cheats.frame(system, self.place);
+        backstage::run(system, self.place == Some(land::Place::Map));
         if option_env!("ZAKURO_TEST_AUTOPLAY").is_some() {
             let now = Instant::now();
             let (since, last, longest, slow) = self.timing.get_or_insert((now, now, 0.0, 0));
@@ -394,42 +437,25 @@ impl Extras for Land {
 }
 
 impl Land {
-    /// holds the lives and the clock, for the EUR game, whose objects these are (told by the words in front of them,
-    /// so nothing else is ever written over)
-    fn cheat_frame(&mut self, system: &mut System) {
-        let level = matches!(self.place, Some(land::Place::Level { .. }));
-        if self.program_id != LAND_EU || !(level || self.place == Some(land::Place::Map)) {
-            // films, fades and a pause keep what's held, two seconds of menus (another file maybe) don't
-            self.menu_frames = if self.place == Some(land::Place::Menu) { self.menu_frames + 1 } else { 0 };
-            if self.menu_frames > 120 {
-                (self.lives, self.clock) = (None, None);
+    /// gives the game the moves and the camera the settings say
+    fn odyssey(&mut self, system: &mut System) {
+        let folder = self.data_dir.as_ref().map(|data_dir| data_dir.join("odyssey"));
+        let moves = [Moves::Game, Moves::Style, Moves::Files][usize::from(self.display.moves).min(2)];
+        let result = odyssey::set(system, moves, folder.as_deref());
+        const KEYS: &str = "Square or Triangle throws Cappy, hold it to keep him out and jump on him. With Cappy with every power-up on, Triangle is Cappy while Mario has one and Square is the power-up. L1 then Square dives in the air and rolls on the run. Turn the stick around to spin.";
+        self.odyssey_note = match (moves, &result) {
+            (Moves::Game, _) => "Triple jump, dive, roll, spin jump, wall slide and Cappy, in every level.".to_owned(),
+            (Moves::Style, Ok(())) => format!("Simple: moves made for this app, without Odyssey's animations and sounds. One step on is Real Odyssey, with your own files. {KEYS}"),
+            (_, Ok(())) => format!("Odyssey's own animations, from your files. {KEYS}"),
+            (_, Err(error)) => {
+                log::warn!("odyssey: {error}");
+                format!("Your Odyssey files aren't there, so it runs without them. Put these from your own copy into {}: {}.", folder.map_or_else(String::new, |folder| folder.display().to_string()), zakuro_core::smo::FILES.map(|name| format!("{name}.szs")).join(", "))
             }
-            return;
-        }
-        self.menu_frames = 0;
-        let word = |system: &mut System, at: u32| {
-            let mut bytes = [0; 4];
-            system.memory.read_bytes(at, &mut bytes);
-            u32::from_le_bytes(bytes)
         };
-        if self.keep_lives && word(system, LIVES - 0x46) == 0x120 {
-            let now = (word(system, LIVES - 2) >> 16) as u16;
-            match self.lives {
-                Some(held) if now.checked_add(1) == Some(held) => system.memory.write_bytes(LIVES, &held.to_le_bytes()),
-                _ => self.lives = Some(now),
-            }
-        } else {
-            self.lives = None;
-        }
-        if self.stop_clock && level && word(system, CLOCK - 0x20) == 0x38 {
-            let now = word(system, CLOCK);
-            match self.clock {
-                // a second or less gone by: put back. anything else is another level's clock or a time bonus
-                Some(held) if now < held && held - now <= 30 => system.memory.write_bytes(CLOCK, &held.to_le_bytes()),
-                _ => self.clock = Some(now),
-            }
-        } else {
-            self.clock = None;
+        system.odyssey.extras = odyssey::Extras { cappy: self.display.cappy, pipes: self.display.pipes, sounds: self.display.sounds, suits: self.display.suits, collects: self.display.collects };
+        system.freecam.mode = [Mode::Off, Mode::Free, Mode::Behind][usize::from(self.display.free_camera).min(2)];
+        if !odyssey::fits(system) {
+            system.freecam.mode = Mode::Off;
         }
     }
 
@@ -459,13 +485,7 @@ impl Land {
 
     /// where the game is, in words, for the menu and the save states
     fn whereabouts(&self) -> String {
-        match self.place {
-            Some(land::Place::Level { .. }) => "in a level",
-            Some(land::Place::Map) => "the world map",
-            Some(land::Place::Menu) => "a menu",
-            _ => "the game",
-        }
-        .to_owned()
+        land::words(self.place).to_owned()
     }
 
     fn states_dir(&self) -> Option<PathBuf> {
@@ -518,13 +538,13 @@ impl Land {
     }
 
     /// a tab's rows, the desktop app's controller menu's, and the PS5 app's settings
-    fn rows(&self, system: &System, tab: usize) -> Vec<Row> {
+    fn rows(&self, system: &mut System, tab: usize) -> Vec<Row> {
         let on = |yes: bool| Some(if yes { "On" } else { "Off" }.to_owned());
         match tab {
             menu::CHEATS => [
                 Row::new("Game speed", Some(format!("{}x", self.speed)), "Everything runs faster, sound off while it does. Left and right change it."),
-                Row::new("Infinite lives", on(self.keep_lives), "Falling doesn't cost a life. Off again each time the game starts."),
-                Row::new("Stop the clock", on(self.stop_clock), "Take as long as you like in a level."),
+                Row::new("Infinite lives", on(self.cheats.keep_lives), "Falling doesn't cost a life. Off again each time the game starts."),
+                Row::new("Stop the clock", on(self.cheats.stop_clock), "Take as long as you like in a level."),
             ]
             .into_iter()
             .chain(Land::cheats(system).into_iter().map(|index| &system.cheats[index]).map(|cheat| {
@@ -550,6 +570,17 @@ impl Land {
                 Row::new("Always run", on(self.display.always_run), "No need to hold a button to run. Hold Triangle to walk."),
                 Row::new("Right stick turns the camera", Some(["Off", "On", "On, inverted"][usize::from(self.display.camera).min(2)].to_owned()), "The 3DS game only had the D-pad for this. The D-pad still works."),
                 Row::new("L2 and R2 use the spare item", on(self.display.item_button), "Instead of touching it. The touchpad works too."),
+                Row::new("Swap L1/R1 and L2/R2", on(self.display.swap), "L2 and R2 crouch, L1 and R1 use the spare item. In the menu nothing changes."),
+            ],
+            menu::ODYSSEY if !odyssey::fits(system) => Vec::new(),
+            menu::ODYSSEY => vec![
+                Row::new("Mario moves like in Odyssey (beta)", Some(["Off", "Simple", "Real Odyssey"][usize::from(self.display.moves).min(2)].to_owned()), &self.odyssey_note),
+                Row::new("Camera", Some(["The game's own", "Free", "Behind Mario"][usize::from(self.display.free_camera).min(2)].to_owned()), "Free and Behind Mario turn with the right stick in any direction. Some places keep the game's own camera."),
+                Row::new("Cappy", Some(if self.display.cappy { "On" } else { "Off" }.to_owned()), "With the Odyssey moves on. Off keeps the cap on Mario's head, all the other moves stay."),
+                Row::new("Quicker pipes", Some(if self.display.pipes { "On" } else { "Off" }.to_owned()), "Rolling or ground pounding into a pipe goes straight in, like in Odyssey."),
+                Row::new("Odyssey sounds", Some(if self.display.sounds { "On" } else { "Off" }.to_owned()), if self.display.moves == 2 { "Mario's moves and Cappy sound like in Odyssey. Needs SoundData in your Odyssey files." } else { "Only plays with the moves on Real Odyssey." }),
+                Row::new("Cappy with every power-up", on(self.display.suits), "Cappy also goes with fire, Tanooki, boomerang and the rest. While Mario has one of those, Triangle throws Cappy and Square stays the power-up's."),
+                Row::new("Cappy collects", on(self.display.collects), "On, Cappy brings back the coins, Star Medals and items he flies through. Off, only Mario collects them. Blocks and enemies he hits either way."),
             ],
             menu::SAVE_STATES => {
                 let mut rows = vec![Row::new("Save here", Some(format!("slot {}", self.slot)), "Left and right pick the slot, the confirm button saves.")];
@@ -562,6 +593,10 @@ impl Land {
                     rows.push(Row::new(format!("Load slot {slot}"), Some(about.unwrap_or_else(|| "empty".to_owned())), ""));
                 }
                 rows
+            }
+            tab if tab >= menu::BACKSTAGE => {
+                let page = Page::ALL[(tab - menu::BACKSTAGE).min(3)];
+                backstage::lines(system, page, self.data_dir.as_deref()).into_iter().map(|line| Row::new(line.label, line.value, line.note)).collect()
             }
             _ => app_rows()
                 .map(|row| Row::new(row.label, Some(row.choices[usize::from(app(row.key)).min(row.choices.len() - 1)].to_owned()), row.note))
@@ -578,8 +613,8 @@ impl Land {
                 self.speed = SPEEDS[cycle(at, SPEEDS.len())];
                 self.menu.toast(format!("Game speed {}x", self.speed));
             }
-            menu::CHEATS if row == 1 => self.keep_lives = !self.keep_lives,
-            menu::CHEATS if row == 2 => self.stop_clock = !self.stop_clock,
+            menu::CHEATS if row == 1 => self.cheats.keep_lives = !self.cheats.keep_lives,
+            menu::CHEATS if row == 2 => self.cheats.stop_clock = !self.cheats.stop_clock,
             menu::CHEATS => {
                 let Some(&index) = Land::cheats(system).get(row - 3) else { return };
                 let cheat = &mut system.cheats[index];
@@ -622,8 +657,25 @@ impl Land {
                     0 => self.display.always_run = !self.display.always_run,
                     1 => self.display.camera = cycle(usize::from(self.display.camera), 3) as u8,
                     2 => self.display.item_button = !self.display.item_button,
+                    3 => self.display.swap = !self.display.swap,
                     _ => return,
                 }
+                if let Some(data_dir) = &self.data_dir {
+                    self.display.save(data_dir);
+                }
+            }
+            menu::ODYSSEY => {
+                match row {
+                    0 => self.display.moves = cycle(usize::from(self.display.moves), 3) as u8,
+                    1 => self.display.free_camera = cycle(usize::from(self.display.free_camera), 3) as u8,
+                    2 => self.display.cappy = !self.display.cappy,
+                    3 => self.display.pipes = !self.display.pipes,
+                    4 => self.display.sounds = !self.display.sounds,
+                    5 => self.display.suits = !self.display.suits,
+                    6 => self.display.collects = !self.display.collects,
+                    _ => return,
+                }
+                self.odyssey(system);
                 if let Some(data_dir) = &self.data_dir {
                     self.display.save(data_dir);
                 }
@@ -644,6 +696,16 @@ impl Land {
                 }
                 _ => {}
             },
+            tab if tab >= menu::BACKSTAGE => {
+                if let Some(text) = backstage::act(system, Page::ALL[(tab - menu::BACKSTAGE).min(3)], row, step) {
+                    log::info!("backstage: {text}");
+                    self.menu.toast(text);
+                }
+                // he's put there on the game's next frame, which waits for the menu
+                if system.backstage.moves() {
+                    self.menu.open = false;
+                }
+            }
             _ => {
                 let Some(entry) = app_rows().nth(row) else { return };
                 let count = entry.choices.len();

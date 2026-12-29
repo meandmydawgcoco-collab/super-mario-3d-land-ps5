@@ -21,6 +21,8 @@ mod pad_panel;
 mod pad_button {
     pub use gilrs::Button;
 }
+#[path = "../../zakuro-ps5/src/land.rs"]
+mod land;
 mod smart_layout;
 mod zig;
 
@@ -237,6 +239,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         right_stick_down: None,
         pad_panel: pad_panel::PadPanel::default(),
         context: pad_panel::Context::default(),
+        land_cheats: land::Cheats::default(),
+        land_place: None,
         resize_after_full_screen: false,
     };
 
@@ -886,6 +890,9 @@ struct App {
     pad_panel: pad_panel::PadPanel,
     /// what the game's doing, by its modules, updated every few frames
     context: pad_panel::Context,
+    /// Super Mario 3D Land's: its cheats, and where it is, by its bottom screen
+    land_cheats: land::Cheats,
+    land_place: Option<land::Place>,
     /// the layout or the scale changed while the window was full screen, which kept its size,
     /// so leaving full screen fits the window to them
     resize_after_full_screen: bool,
@@ -1149,6 +1156,8 @@ impl App {
         self.smart_next = None;
         self.pad_panel = pad_panel::PadPanel::default();
         self.context = pad_panel::Context::default();
+        self.land_cheats = land::Cheats::default();
+        self.land_place = None;
         zakuro_gpu::set_bottom_piece(None);
         zakuro_gpu::set_backdrop(false);
         zakuro_gpu::widescreen::set_giant(false);
@@ -1242,6 +1251,7 @@ impl App {
         // the new game's cameras see what the settings say, and it plays in the room the player's in
         self.camera = None;
         self.apply_camera();
+        self.apply_odyssey();
         self.microphone = None;
         self.apply_microphone();
         self.link_room();
@@ -1307,6 +1317,34 @@ impl App {
             // fast forward while it's held
             self.fast_forward_key = pressed && self.game.is_some();
         }
+        // the controller's menu from the keyboard: F2 opens it, arrows move and change, Enter picks, Q and E change tabs, Esc or F2 closes
+        if self.pad_panel.open && self.menus.rebinding_pad.is_none() {
+            let button = match code {
+                KeyCode::ArrowUp => Some(gilrs::Button::DPadUp),
+                KeyCode::ArrowDown => Some(gilrs::Button::DPadDown),
+                KeyCode::ArrowLeft => Some(gilrs::Button::DPadLeft),
+                KeyCode::ArrowRight => Some(gilrs::Button::DPadRight),
+                KeyCode::Enter | KeyCode::Space => Some(gilrs::Button::South),
+                KeyCode::KeyQ | KeyCode::PageUp => Some(gilrs::Button::LeftTrigger),
+                KeyCode::KeyE | KeyCode::PageDown => Some(gilrs::Button::RightTrigger),
+                KeyCode::Escape | KeyCode::Backspace | KeyCode::F2 => Some(gilrs::Button::East),
+                _ => None,
+            };
+            if let Some(button) = button {
+                if pressed {
+                    let rows = self.panel_rows(self.pad_panel.tab).len();
+                    if let Some(press) = self.pad_panel.button(button, rows) {
+                        self.panel_press(press);
+                    }
+                }
+                return;
+            }
+        }
+        if pressed && !event.repeat && code == KeyCode::F2 && self.land() && !self.menus.over_game() && !self.settings.keys.binds(KeyCode::F2) {
+            self.pad_panel.show();
+            self.keyboard.release();
+            return;
+        }
         if pressed && !event.repeat {
             match code {
                 KeyCode::Escape if self.game.is_some() => {
@@ -1362,11 +1400,11 @@ impl App {
         }
         // X held half a second opens the controller's menu, during gameplay
         if let Some(down) = self.pad_panel.x_down {
-            if !self.gamepads.holding(gilrs::Button::West) {
+            if !self.gamepads.holding(if self.land() { gilrs::Button::Select } else { gilrs::Button::West }) {
                 self.pad_panel.x_down = None;
             } else if down.elapsed() >= pad_panel::HOLD {
                 self.pad_panel.x_down = None;
-                if self.context.gameplay {
+                if self.context.gameplay || self.land() {
                     self.pad_panel.show();
                     self.keyboard.release();
                 } else {
@@ -1382,7 +1420,8 @@ impl App {
                 }
                 continue;
             }
-            if button == gilrs::Button::West && self.game.is_some() && !self.menus.over_game() {
+            // Super Mario 3D Land runs w/ X held, there it's Back
+            if button == (if self.land() { gilrs::Button::Select } else { gilrs::Button::West }) && self.game.is_some() && !self.menus.over_game() {
                 // a tap goes to the game like always, held it opens the menu
                 self.pad_panel.x_down = Some(Instant::now());
             }
@@ -1519,12 +1558,46 @@ impl App {
                 game.system.set_slider_3d(slider);
             }
         }
+        self.apply_odyssey();
         self.apply_camera();
         self.apply_microphone();
         self.keyboard.set_keys(self.settings.keys.clone());
         self.gamepads.set_buttons(self.settings.pad.clone());
         self.apply_volume();
         self.apply_layout();
+    }
+
+    /// whether the game running is one of Super Mario 3D Land's
+    fn land(&self) -> bool {
+        self.game.as_ref().is_some_and(|game| zakuro_core::odyssey::fits(&game.system))
+    }
+
+    fn choose_odyssey_files(&mut self) {
+        let picked = rfd::FileDialog::new().set_title("The folder with your Super Mario Odyssey files (romfs or ObjectData)").pick_folder();
+        if let Some(folder) = picked {
+            self.settings.odyssey_files = Some(folder);
+            self.settings.odyssey_moves = 2;
+            self.apply_settings();
+        }
+    }
+
+    /// Super Mario 3D Land's moves and camera as the settings say
+    fn apply_odyssey(&mut self) {
+        use zakuro_core::{freecam::Mode, odyssey::Moves};
+        let land = self.land();
+        self.pad_panel.land = land;
+        if !pad_panel::Tab::all(land).contains(&self.pad_panel.tab) {
+            self.pad_panel.tab = pad_panel::Tab::default();
+        }
+        self.menus.odyssey = land.then_some((self.settings.odyssey_moves.min(2), self.settings.free_camera.min(2), [self.settings.odyssey_cappy, self.settings.odyssey_pipes, self.settings.odyssey_sounds, self.settings.odyssey_every_powerup, self.settings.cappy_collects]));
+        let Some(game) = self.game.as_mut().filter(|_| land) else { return };
+        let moves = [Moves::Game, Moves::Style, Moves::Files][usize::from(self.settings.odyssey_moves.min(2))];
+        if let Err(error) = zakuro_core::odyssey::set(&mut game.system, moves, self.settings.odyssey_files.as_deref()) {
+            log::warn!("odyssey: {error}");
+            self.menus.toast = Some((format!("Odyssey's own looks are off: {error}"), Instant::now()));
+        }
+        game.system.odyssey.extras = zakuro_core::odyssey::Extras { cappy: self.settings.odyssey_cappy, pipes: self.settings.odyssey_pipes, sounds: self.settings.odyssey_sounds, suits: self.settings.odyssey_every_powerup, collects: self.settings.cappy_collects };
+        game.system.freecam.mode = [Mode::Off, Mode::Free, Mode::Behind][usize::from(self.settings.free_camera.min(2))];
     }
 
     /// gives the running game's cameras what the settings say they see, when it isn't what they have
@@ -1784,6 +1857,12 @@ impl App {
                     self.apply_settings();
                 }
             }
+            Action::Odyssey(moves, camera, extras) => {
+                [self.settings.odyssey_cappy, self.settings.odyssey_pipes, self.settings.odyssey_sounds, self.settings.odyssey_every_powerup, self.settings.cappy_collects] = extras;
+                (self.settings.odyssey_moves, self.settings.free_camera) = (moves, camera);
+                self.apply_settings();
+            }
+            Action::ChooseOdysseyFiles => self.choose_odyssey_files(),
             Action::ChooseBackground => {
                 let picked = rfd::FileDialog::new()
                     .set_title("A picture for the library")
@@ -2071,6 +2150,20 @@ impl App {
         if self.fast_text && self.talking && self.context.gameplay && !self.context.battle && game.frame % 8 < 2 {
             input.buttons |= zakuro_core::services::hid::PadState::A;
         }
+        if self.settings.swap_shoulders && zakuro_core::odyssey::fits(&game.system) {
+            zakuro_core::backstage::swap_shoulders(&mut input.buttons);
+        }
+        // Super Mario 3D Land in a level: the right stick turns the camera a step at a time like the D-pad (the free
+        // camera has the stick to itself), and L2 or R2 use the spare item, which a 3DS does by touching it
+        if zakuro_core::odyssey::fits(&game.system) && matches!(self.land_place, Some(land::Place::Level { .. })) {
+            use zakuro_core::services::hid::PadState;
+            if game.system.freecam.mode == zakuro_core::freecam::Mode::Off && input.c_stick_x.abs() > 0.5 {
+                input.buttons |= if input.c_stick_x > 0.0 { PadState::RIGHT } else { PadState::LEFT };
+            }
+            if input.buttons.intersects(PadState::ZL | PadState::ZR) && input.touch.is_none() {
+                input.touch = Some(land::ITEM);
+            }
+        }
         game.system.set_input(input);
         let outcome = game.system.run_frame();
         // every frame, so a battle cheat never runs a frame into the field after a battle
@@ -2081,13 +2174,29 @@ impl App {
         } else if !self.fast_text {
             self.talking = false;
         }
+        if zakuro_core::odyssey::fits(&game.system) {
+            if game.frame % 6 == 0 {
+                self.land_place = Some(land::place(&game.system.read_screen(zakuro_common::Screen::Bottom)));
+            }
+            self.land_cheats.frame(&mut game.system, self.land_place);
+            zakuro_core::backstage::run(&mut game.system, self.land_place == Some(land::Place::Map));
+            game.system.rumble.enabled = self.settings.vibration;
+            zakuro_core::rumble::run(&mut game.system);
+            if let Some(shake) = game.system.rumble.take() {
+                self.gamepads.shake(shake);
+            }
+        }
         if self.active.smart_layout && game.frame % 6 == 0 {
             let modules: Vec<String> = game.system.cro.modules.iter().map(|module| module.name.clone()).collect();
             let modules: Vec<&str> = modules.iter().map(String::as_str).collect();
             let (top, bottom) = (game.system.read_screen(zakuro_common::Screen::Top), game.system.read_screen(zakuro_common::Screen::Bottom));
             let last = self.smart.shown.map(|view| view.name);
-            let view = (!smart_layout::giant_loading(&modules))
-                .then(|| smart_layout::decide(&modules, &top, &bottom, self.active.top_shape.width(), self.inset, self.bottom_off, self.active.widescreen_3d, last));
+            let view = if zakuro_core::odyssey::fits(&game.system) {
+                land::decide(land::place(&bottom), self.active.top_shape.width(), self.inset, self.bottom_off)
+            } else {
+                (!smart_layout::giant_loading(&modules))
+                    .then(|| smart_layout::decide(&modules, &top, &bottom, self.active.top_shape.width(), self.inset, self.bottom_off, self.active.widescreen_3d, last))
+            };
             if let Some(view) = view.and_then(|view| self.smart.update(view)) {
                 self.smart_next = Some(view);
             }
@@ -2263,7 +2372,7 @@ impl App {
         });
         match saved {
             Ok(()) => {
-                let place = pad_panel::place(&game.system);
+                let place = if zakuro_core::odyssey::fits(&game.system) { land::words(self.land_place).to_owned() } else { pad_panel::place(&game.system) };
                 let _ = std::fs::write(path.with_extension("txt"), place);
                 log::info!("saved the state to {} in {:?}", path.display(), started.elapsed());
                 self.menus.toast = Some((format!("Saved to slot {slot}"), Instant::now()));
@@ -2324,11 +2433,19 @@ impl App {
     }
 
     /// the rows of a tab of the controller's menu
-    fn panel_rows(&self, tab: pad_panel::Tab) -> Vec<pad_panel::Row> {
+    fn panel_rows(&mut self, tab: pad_panel::Tab) -> Vec<pad_panel::Row> {
         use pad_panel::{Row, Tab};
         let on = |yes: bool| Some(if yes { "On" } else { "Off" }.to_owned());
+        if let (Tab::Backstage(page), Some(game)) = (tab, &mut self.game) {
+            return zakuro_core::backstage::lines(&mut game.system, page, self.data_dir.as_deref()).into_iter().map(|line| Row::new(line.label, line.value, line.note)).collect();
+        }
         let Some(game) = &self.game else { return Vec::new() };
         match tab {
+            Tab::Cheats if self.land() => vec![
+                Row::new("Game speed", Some(format!("{}x", self.speed)), "Everything runs faster, sound off while it does. Left and right change it."),
+                Row::new("Infinite lives", on(self.land_cheats.keep_lives), "Falling doesn't cost a life. Off again each time the game starts."),
+                Row::new("Stop the clock", on(self.land_cheats.stop_clock), "Take as long as you like in a level."),
+            ],
             Tab::Cheats => [
                 Row::new("Game speed", Some(format!("{}x", self.speed)), "Everything runs faster, sound off while it does. Left and right change it."),
                 Row::new("Fast text", on(self.fast_text), "Presses A for you and runs at 4x while people talk or subtitles show. Picks the first answer in questions."),
@@ -2348,7 +2465,7 @@ impl App {
                 }))
                 .collect(),
             Tab::Display => vec![
-                Row::new("Smart layout", on(self.active.smart_layout), "Screens follow the game: map, subtitles, battles, giant battles."),
+                Row::new("Smart layout", on(self.active.smart_layout), if self.land() { "Levels fill the screen, menus show both screens." } else { "Screens follow the game: map, subtitles, battles, giant battles." }),
                 Row::new("Layout", Some(self.active.layout.name().to_owned()), "Used when the smart layout is off."),
                 Row::new("Top screen shape", Some(self.active.top_shape.name().to_owned()), "16:9 fills a wide screen."),
                 Row::new("Widescreen 3D", on(self.active.widescreen_3d), "The game's 3D drawn wide instead of stretched, giant battles as one 16:9 picture."),
@@ -2356,6 +2473,22 @@ impl App {
                 Row::new("Both screens", on(self.inset), "Side by side in the smart layout. Same as clicking the right stick."),
                 Row::new("Show FPS", on(self.settings.show_fps), ""),
                 Row::new("Filter", Some(self.active.filter.name().to_owned()), "Smooth, sharper edges, or the 3DS's own pixels as squares."),
+            ],
+            Tab::Backstage(_) => Vec::new(),
+            Tab::Controls => vec![
+                Row::new("Swap LB/RB and LT/RT", on(self.settings.swap_shoulders), "The triggers crouch, LB and RB use the spare item. In this menu nothing changes."),
+                Row::new("Vibration", on(self.settings.vibration), "Shakes when Mario gets hurt, lands hard, rolls or jumps on an enemy, at the checkpoint and the goal, and when Bowser stomps or breathes fire."),
+            ],
+            Tab::Odyssey if !self.land() => Vec::new(),
+            Tab::Odyssey => vec![
+                Row::new("Mario moves like in Odyssey (beta)", Some(pad_panel::MOVES[usize::from(self.settings.odyssey_moves.min(2))].to_owned()), "X or Y throws Cappy, hold it to keep him out and jump on him. LB then X dives in the air and rolls on the run. Turn the stick around to spin."),
+                Row::new("Your Odyssey files", Some(self.settings.odyssey_files.as_ref().map_or_else(|| "none picked".to_owned(), |folder| folder.display().to_string())), "From your own copy: the folder with ObjectData in it. Gives Mario his Odyssey animations and the real Cappy."),
+                Row::new("Camera", Some(pad_panel::CAMERAS[usize::from(self.settings.free_camera.min(2))].to_owned()), "Free and Behind Mario turn with the right stick. Some places keep the game's own camera."),
+                Row::new("Cappy", on(self.settings.odyssey_cappy), "With the Odyssey moves on. Off keeps the cap on Mario's head, all the other moves stay."),
+                Row::new("Quicker pipes", on(self.settings.odyssey_pipes), "Rolling or ground pounding into a pipe goes straight in, like in Odyssey."),
+                Row::new("Odyssey sounds", on(self.settings.odyssey_sounds), if self.settings.odyssey_moves == 2 { "Mario's moves and Cappy sound like in Odyssey. Needs SoundData next to ObjectData in your files." } else { "Needs your Odyssey files, with SoundData next to ObjectData." }),
+                Row::new("Cappy with every power-up", on(self.settings.odyssey_every_powerup), "Cappy also goes with fire, Tanooki, boomerang and the rest. While Mario has one of those, X throws Cappy and Y stays the power-up's."),
+                Row::new("Cappy collects", on(self.settings.cappy_collects), "On, Cappy brings back the coins, Star Medals and items he flies through. Off, only Mario collects them. Blocks and enemies he hits either way."),
             ],
             Tab::TestSpots => {
                 let id = self.program_id().unwrap_or(0);
@@ -2399,6 +2532,8 @@ impl App {
                 self.speed = SPEEDS[cycle(at, SPEEDS.len())];
                 self.menus.toast = Some((format!("Game speed {}x", self.speed), Instant::now()));
             }
+            Tab::Cheats if self.land() && row == 1 => self.land_cheats.keep_lives = !self.land_cheats.keep_lives,
+            Tab::Cheats if self.land() => self.land_cheats.stop_clock = !self.land_cheats.stop_clock,
             Tab::Cheats if row == 1 => {
                 self.fast_text = !self.fast_text;
                 self.menus.toast = Some((format!("Fast text {}", if self.fast_text { "on" } else { "off" }), Instant::now()));
@@ -2478,6 +2613,52 @@ impl App {
                     }
                 }
             }
+            Tab::Controls => {
+                match row {
+                    0 => self.settings.swap_shoulders = !self.settings.swap_shoulders,
+                    _ => self.settings.vibration = !self.settings.vibration,
+                }
+                self.apply_settings();
+            }
+            Tab::Backstage(page) => {
+                let Some(game) = &mut self.game else { return };
+                if let Some(text) = zakuro_core::backstage::act(&mut game.system, page, row, step) {
+                    log::info!("backstage: {text}");
+                    self.menus.toast = Some((text, Instant::now()));
+                }
+                if game.system.backstage.moves() {
+                    self.pad_panel.open = false;
+                }
+            }
+            Tab::Odyssey => match row {
+                0 | 2 => {
+                    let now = if row == 0 { &mut self.settings.odyssey_moves } else { &mut self.settings.free_camera };
+                    *now = cycle(usize::from(*now), 3) as u8;
+                    self.apply_settings();
+                }
+                1 if step == 0 => self.choose_odyssey_files(),
+                3 => {
+                    self.settings.odyssey_cappy = !self.settings.odyssey_cappy;
+                    self.apply_settings();
+                }
+                4 => {
+                    self.settings.odyssey_pipes = !self.settings.odyssey_pipes;
+                    self.apply_settings();
+                }
+                5 => {
+                    self.settings.odyssey_sounds = !self.settings.odyssey_sounds;
+                    self.apply_settings();
+                }
+                6 => {
+                    self.settings.odyssey_every_powerup = !self.settings.odyssey_every_powerup;
+                    self.apply_settings();
+                }
+                7 => {
+                    self.settings.cappy_collects = !self.settings.cappy_collects;
+                    self.apply_settings();
+                }
+                _ => {}
+            },
             Tab::TestSpots => {
                 if step != 0 {
                     return;
@@ -2521,9 +2702,10 @@ impl App {
     }
 
     /// what the controller's menu shows now
-    fn panel_shown(&self) -> Option<pad_panel::Shown> {
+    fn panel_shown(&mut self) -> Option<pad_panel::Shown> {
+        let rows = if self.pad_panel.open { self.panel_rows(self.pad_panel.tab) } else { Vec::new() };
         let game = self.game.as_ref().filter(|_| self.pad_panel.open)?;
-        Some(pad_panel::Shown { rows: self.panel_rows(self.pad_panel.tab), place: pad_panel::place(&game.system) })
+        Some(pad_panel::Shown { rows, place: if self.land() { land::words(self.land_place).to_owned() } else { pad_panel::place(&game.system) } })
     }
 
     /// the file of the running game's cheats

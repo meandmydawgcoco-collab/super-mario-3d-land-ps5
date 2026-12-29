@@ -271,14 +271,18 @@ fn write_section_header(system: &mut System, section: u32, which: usize, index: 
 }
 
 /// appends one sample to each ring buffer and signals the pad event
-pub fn update(system: &mut System, input: InputState) {
+pub fn update(system: &mut System, mut input: InputState) {
+    if system.odyssey.hangs() || system.odyssey.skids() || system.odyssey.flies_on() {
+        // the first two hold him there, the game thinks he stands; in a dive or a long jump it would turn him to the stick
+        (input.circle_x, input.circle_y) = (0.0, 0.0);
+    }
     let base = system.services.hid.shared_memory_paddr;
     if base == 0 {
         return;
     }
 
     // ZL, ZR and the C stick are ir:rst's to report
-    let mut buttons = input.buttons & !(PadState::ZL | PadState::ZR | C_STICK);
+    let mut buttons = input.buttons & !(PadState::ZL | PadState::ZR | C_STICK | system.odyssey.hidden(input.buttons)) | system.odyssey.held();
     // the driver makes up the circle pad direction bits from the axes
     buttons |= directions(input.circle_x, input.circle_y, [
         PadState::CIRCLE_RIGHT,

@@ -13,8 +13,23 @@ pub mod loader;
 pub mod memory;
 pub mod microphone;
 pub mod mods;
+pub mod cappy;
+pub mod freecam;
+mod walls;
+mod clip;
+mod ledge;
+mod swim;
+pub mod odyssey;
+mod pipes;
+mod sounds;
+pub mod poses;
+pub mod smo;
 pub mod replay;
+pub mod leftovers;
 pub mod room;
+pub mod backstage;
+pub mod rumble;
+pub mod rooms;
 pub mod recompiled;
 pub mod services;
 #[cfg(feature = "ps5")]
@@ -157,6 +172,17 @@ pub struct System {
     pub dlc: Vec<zakuro_fs::Dlc>,
     /// the title's cheats, from its file in the data folder
     pub cheats: Vec<cheats::Cheat>,
+    /// Odyssey-style movement in Super Mario 3D Land
+    pub odyssey: odyssey::Odyssey,
+    /// Odyssey's sounds, over the title's own
+    mixer: sounds::Mixer,
+    pub freecam: freecam::FreeCamera,
+    /// the stage the map leads to, w/ what was there
+    pub rooms: rooms::Rooms,
+    /// the pages of teleports, leftovers and the way out when stuck
+    pub backstage: backstage::Backstage,
+    /// when the controller shakes
+    pub rumble: rumble::Rumble,
     pub config: Config,
 
     pub exited: bool,
@@ -262,6 +288,12 @@ impl System {
             title: None,
             dlc: Vec::new(),
             cheats: Vec::new(),
+            odyssey: Default::default(),
+            mixer: Default::default(),
+            freecam: Default::default(),
+            rooms: Default::default(),
+            backstage: Default::default(),
+            rumble: Default::default(),
             config,
             exited: false,
             broke: false,
@@ -334,6 +366,8 @@ impl System {
         self.idle_interrupted(false);
         services::hid::update(self, input);
         cheats::run(self);
+        odyssey::run(self);
+        freecam::run(self);
         // run up to the boundary step() would end the frame at and end it here once,
         // not again when the next frame's first step sees it passed
         let deadline = self.next_frame_boundary;
@@ -1080,7 +1114,9 @@ impl System {
 
     /// stereo samples played since the last call, at AUDIO_SAMPLE_RATE
     pub fn take_audio(&mut self) -> Vec<[i16; 2]> {
-        std::mem::take(&mut self.services.dsp.output)
+        let mut output = std::mem::take(&mut self.services.dsp.output);
+        self.mixer.mix(&mut output);
+        output
     }
 
     /// what the software keyboard asks for while a title waits on it

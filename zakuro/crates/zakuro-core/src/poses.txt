@@ -1,0 +1,281 @@
+# Mario's poses for Odyssey's moves, written for this port (nothing here comes from a game's files)
+# clip <name> <frames> [loop], then <bone> <turn x y z in degrees> [<place x y z>], keys as frame:value/frame:value
+
+clip Dive 12
+JointRoot 0:75/3:90/12:93 0 0  0 0:50/5:44 -12
+Hip 90 0 -90
+LegL1 -4 6 0:30/6:-6
+LegL2 0 0 0:-60/6:-14/12:-20
+FootL 0 -6 48
+LegR1 4 -6 0:20/6:-2
+LegR2 0 0 0:-60/6:-20/12:-12
+FootR 0 6 48
+Spine 90 0 0:90/6:98
+ArmL1 -86 0:-120/5:-22 0
+ArmL2 0 -12 0
+HandL 0 0 0
+ArmR1 -94 0:120/5:22 0
+ArmR2 0 -12 0
+HandR 0 0 0
+Head 0 0 0:80/6:12
+
+# lying down after it, a little wobble while he slides
+clip Slide 16 loop
+JointRoot 0:88/8:90/16:88 0 0  0 0:21/8:22/16:21 -16
+Hip 90 0 -90
+LegL1 -4 6 -10
+LegL2 0 0 0:-26/8:-14/16:-26
+FootL 0 -6 48
+LegR1 4 -6 -8
+LegR2 0 0 0:-12/8:-28/16:-12
+FootR 0 6 48
+Spine 90 0 102
+ArmL1 -86 -26 0
+ArmL2 0 -12 0
+HandL 0 0 0
+ArmR1 -94 26 0
+ArmR2 0 -12 0
+HandR 0 0 0
+Head 0 0 6
+
+# round and round with the arms out
+clip Spin 12 loop
+JointRoot 0 0:0/12:360 0  0 56 0
+Hip 90 0 -90
+LegL1 -6 10 8
+LegL2 0 0 -24
+FootL 0 -6 90
+LegR1 6 -10 8
+LegR2 0 0 -24
+FootR 0 6 90
+Spine 90 0 92
+ArmL1 -86 -78 0
+ArmL2 0 -8 0
+HandL 0 0 0
+ArmR1 -94 78 0
+ArmR2 0 -8 0
+HandR 0 0 0
+Head 0 0 84
+
+# the same in the air, legs together
+clip SpinJump 10 loop
+JointRoot 4 0:0/10:360 0  0 58 0
+Hip 90 0 -90
+LegL1 -4 2 4
+LegL2 0 0 -34
+FootL 0 -4 60
+LegR1 4 -2 -2
+LegR2 0 0 -10
+FootR 0 4 55
+Spine 90 0 92
+ArmL1 -86 -72 0
+ArmL2 0 -8 0
+HandL 0 0 0
+ArmR1 -94 72 0
+ArmR2 0 -8 0
+HandR 0 0 0
+Head 0 0 82
+
+# over forwards twice, legs drawn in a little, then open for the way down
+clip Flip 34
+JointRoot 0:0/4:55/9:180/18:400/26:640/31:716/34:724 0 0  0 0:56/6:62/26:62/34:57 0
+Hip 90 0 -90
+LegL1 -6 6 0:10/4:-14/9:30/14:64/22:60/27:20/34:16
+LegL2 0 0 0:-20/4:-12/9:-40/14:-84/22:-80/27:-30/34:-34
+FootL 0 -6 0:80/5:50/27:55/34:78
+LegR1 6 -6 0:10/4:-22/9:14/14:46/22:44/27:-4/34:-8
+LegR2 0 0 0:-20/4:-16/9:-30/14:-60/22:-60/27:-16/34:-20
+FootR 0 6 0:80/5:50/27:55/34:78
+Spine 90 0 0:90/6:84/14:70/22:70/28:92/34:90
+ArmL1 -86 0:-110/6:-60/14:-70/24:-64/34:-66 0
+ArmL2 0 0:-20/6:-30/14:-60/22:-60/28:-12/34:-10 0
+HandL 0 0 0
+ArmR1 -94 0:110/6:60/14:70/24:64/34:66 0
+ArmR2 0 0:-20/6:-30/14:-60/22:-60/28:-12/34:-10 0
+HandR 0 0 0
+Head 0 0 0:84/6:92/14:104/22:100/28:84/34:84
+
+# straight up out of a ground pound, once round, then a big step in the air
+clip PoundJump 23
+JointRoot 0:18/3:0/23:2 0:0/3:20/13:360/23:360 0  0 0:44/3:60/23:57 0
+Hip 90 0 -90
+LegL1 -4 3 0:70/3:0/12:2/17:48/23:42
+LegL2 0 0 0:-100/3:-4/12:-10/17:-60/23:-50
+FootL 0 -6 0:90/3:45/13:50/18:80
+LegR1 4 -3 0:70/3:0/12:0/17:-24/23:-18
+LegR2 0 0 0:-100/3:-4/12:-10/17:-46/23:-42
+FootR 0 6 0:90/3:45/13:50/18:70
+Spine 90 0 0:70/3:94/23:90
+ArmL1 -86 0:-120/3:-158/12:-155/17:-118/23:-110 0
+ArmL2 0 0:-20/3:-4/12:-8/17:-20 0
+HandL 0 0 0
+ArmR1 -94 0:120/3:158/12:155/17:72/23:64 0
+ArmR2 0 0:-20/3:-4/12:-8/17:-20 0
+HandR 0 0 0
+Head 0 0 0:80/3:96/12:92/23:84
+
+# a twirl upwards as Cappy lands on his head, a hand at the brim
+clip Catch 14
+JointRoot 0 0:0/12:360/14:360 0  0 0:52/4:60/14:57 0
+Hip 90 0 -90
+LegL1 -4 4 0:20/6:4/14:14
+LegL2 0 0 0:-50/6:-16/14:-34
+FootL 0 -6 70
+LegR1 4 -4 0:40/6:40/14:26
+LegR2 0 0 0:-60/6:-80/14:-50
+FootR 0 6 75
+Spine 90 0 92
+ArmL1 -86 0:-120/6:-140/14:-100 0
+ArmL2 0 -10 0
+HandL 0 0 0
+ArmR1 -94 0:-40/8:-30/14:50 0
+ArmR2 0 0:-70/8:-90/14:-20 0
+HandR 0 0 0
+Head 0 0 86
+
+# head up, drilling down
+clip SpinFall 5 loop
+JointRoot 0 0:0/5:360 0  0 58 0
+Hip 90 0 -90
+LegL1 -4 2 2
+LegL2 0 0 -6
+FootL 0 -4 45
+LegR1 4 -2 2
+LegR2 0 0 -6
+FootR 0 4 45
+Spine 90 0 92
+ArmL1 -86 40 0
+ArmL2 0 -8 0
+HandL 0 0 0
+ArmR1 -94 -40 0
+ArmR2 0 -8 0
+HandR 0 0 0
+Head 0 0 88
+
+# on an edge: he stands on top of it for the game, so all of these hang from there
+clip LedgeGrab 12
+JointRoot 0:14/5:-10/9:4/12:0 0 0  0 0:-40/4:-74/8:-58/12:-62 -60
+Hip 90 0 -90
+LegL1 -4 4 0:40/5:-14/9:14/12:4
+LegL2 0 0 0:-60/6:-16/12:-22
+FootL 0 -6 60
+LegR1 4 -4 0:20/5:-8/9:20/12:10
+LegR2 0 0 0:-40/6:-24/12:-14
+FootR 0 6 60
+Spine 90 0 92
+ArmL1 -86 0:-50/4:-16 0
+ArmL2 0 -8 0
+HandL 0 0 0
+ArmR1 -94 0:50/4:16 0
+ArmR2 0 -8 0
+HandR 0 0 0
+Head 0 0 88
+
+clip LedgeHang 40 loop
+JointRoot 0:0/20:2/40:0 0 0  0 0:-62/20:-64/40:-62 -60
+Hip 90 0 -90
+LegL1 -4 4 0:4/20:8/40:4
+LegL2 0 0 -22
+FootL 0 -6 60
+LegR1 4 -4 0:10/20:5/40:10
+LegR2 0 0 -14
+FootR 0 6 60
+Spine 90 0 92
+ArmL1 -86 -16 0
+ArmL2 0 -8 0
+HandL 0 0 0
+ArmR1 -94 16 0
+ArmR2 0 -8 0
+HandR 0 0 0
+Head 0 0 88
+
+clip LedgeLeft 5 loop
+JointRoot 0 0 0:6/2.5:-6/5:6  0 0:-62/2.5:-57/5:-62 -60
+Hip 90 0 -90
+LegL1 -4 4 0:14/2.5:-6/5:14
+LegL2 0 0 -24
+FootL 0 -6 60
+LegR1 4 -4 0:-6/2.5:14/5:-6
+LegR2 0 0 -24
+FootR 0 6 60
+Spine 90 0 92
+ArmL1 -86 0:-12/2.5:-34/5:-12 0
+ArmL2 0 -8 0
+HandL 0 0 0
+ArmR1 -94 0:34/2.5:12/5:34 0
+ArmR2 0 -8 0
+HandR 0 0 0
+Head 0 0 88
+
+clip LedgeRight 5 loop
+JointRoot 0 0 0:-6/2.5:6/5:-6  0 0:-62/2.5:-57/5:-62 -60
+Hip 90 0 -90
+LegL1 -4 4 0:14/2.5:-6/5:14
+LegL2 0 0 -24
+FootL 0 -6 60
+LegR1 4 -4 0:-6/2.5:14/5:-6
+LegR2 0 0 -24
+FootR 0 6 60
+Spine 90 0 92
+ArmL1 -86 0:-12/2.5:-34/5:-12 0
+ArmL2 0 -8 0
+HandL 0 0 0
+ArmR1 -94 0:34/2.5:12/5:34 0
+ArmR2 0 -8 0
+HandR 0 0 0
+Head 0 0 88
+
+clip LedgeUp 17
+JointRoot 0:0/5:16/9:34/13:14/17:0 0 0  0 0:-62/4:-20/8:34/12:44/17:56 0:-60/5:-52/9:-26/13:-4/17:0
+Hip 90 0 -90
+LegL1 -4 4 0:4/6:-20/10:70/14:20/17:4
+LegL2 0 0 0:-22/6:-10/10:-90/17:-6
+FootL 0 -6 60
+LegR1 4 -4 0:10/6:-30/10:-20/14:10/17:4
+LegR2 0 0 0:-14/6:-20/10:-30/17:-6
+FootR 0 6 60
+Spine 90 0 92
+ArmL1 -86 0:-16/5:-120/9:-156/17:-160 0
+ArmL2 0 0:-8/6:-40/17:-14 0
+HandL 0 0 0
+ArmR1 -94 0:16/5:120/9:156/17:160 0
+ArmR2 0 0:-8/6:-40/17:-14 0
+HandR 0 0 0
+Head 0 0 88
+
+clip LedgeJump 15
+JointRoot 0:16/6:0/15:-4 0 0  0 0:44/4:58/15:56 0
+Hip 90 0 -90
+LegL1 -4 4 0:60/5:0/15:30
+LegL2 0 0 0:-90/5:-8/15:-40
+FootL 0 -6 60
+LegR1 4 -4 0:-10/15:-20
+LegR2 0 0 0:-10/15:-40
+FootR 0 6 60
+Spine 90 0 92
+ArmL1 -86 0:-150/5:-30/15:-70 0
+ArmL2 0 -8 0
+HandL 0 0 0
+ArmR1 -94 0:150/5:110/15:120 0
+ArmR2 0 -8 0
+HandR 0 0 0
+Head 0 0 88
+
+# landed after a triple jump: deep into the knees, then up with both arms out
+clip Proud 34
+JointRoot 0:0/3:24/10:28/14:-8/16:-6/29:-6/34:0 0 0  0 0:56/3:30/10:28/14:58/16:57/34:57 0
+Hip 90 0 -90
+LegL1 -4 6 0:20/3:80/10:86/14:2/34:4
+LegL2 0 0 0:-30/3:-120/10:-126/14:-4/34:-6
+FootL 0 -6 0:75/3:60/10:58/14:90/34:88
+LegR1 4 -6 0:20/3:80/10:86/14:2/34:4
+LegR2 0 0 0:-30/3:-120/10:-126/14:-4/34:-6
+FootR 0 6 0:75/3:60/10:58/14:90/34:88
+Spine 90 0 92
+ArmL1 -86 0:-120/4:-150/10:-150/14:-52/16:-60/28:-60/34:-150 0
+ArmL2 0 -12 0
+HandL 0 0 0
+ArmR1 -94 0:120/4:150/10:150/14:52/16:60/28:60/34:150 0
+ArmR2 0 -12 0
+HandR 0 0 0
+Head 0 0 0:80/10:66/14:96/29:94/34:88

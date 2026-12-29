@@ -315,6 +315,9 @@ impl Voice {
         } else {
             self.forget_decoded();
         }
+        if self.buffer_update || buffer.from_queue || start == 0 {
+            log::trace!("dsp: plays {:X} long {}", buffer.address, buffer.length);
+        }
         self.playing = Some(buffer);
         true
     }
