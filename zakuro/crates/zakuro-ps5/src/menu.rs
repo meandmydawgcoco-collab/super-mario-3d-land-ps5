@@ -40,6 +40,9 @@ pub struct Menu {
     pub rows: Vec<Row>,
     pub place: String,
     pub fps: Option<f32>,
+    /// what's drawn over a level, and how the screens show
+    pub shown: zakuro_core::shown::Shown,
+    pub view: Option<(zakuro_gpu::ScreenLayout, zakuro_gpu::ScreenOrientation, f32)>,
 }
 
 impl Default for Menu {
@@ -61,6 +64,8 @@ impl Default for Menu {
             rows: Vec::new(),
             place: String::new(),
             fps: None,
+            shown: Default::default(),
+            view: None,
         }
     }
 }
@@ -127,7 +132,7 @@ impl Menu {
         let now = self.start.elapsed().as_secs_f64();
         self.toasts.retain(|(when, _)| now - when < TOAST);
         let fps = self.fps.filter(|_| app("show_fps") == 1);
-        let showing = self.open || !self.toasts.is_empty() || fps.is_some();
+        let showing = self.open || !self.toasts.is_empty() || fps.is_some() || self.shown.any();
         if !showing && !self.drawn {
             return None;
         }
@@ -144,6 +149,9 @@ impl Menu {
         let ctx = self.ctx.clone();
         let mut output = ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
+            if let Some((top, layout)) = self.view.and_then(|(layout, orientation, wide)| crate::hud::top_screen(width, height, scale, layout, orientation, wide).map(|top| (top, layout))) {
+                crate::hud::all(&ctx, top, &self.shown, layout);
+            }
             if let Some(fps) = fps {
                 egui::Area::new(egui::Id::new("fps")).anchor(Align2::LEFT_TOP, egui::vec2(8.0, 6.0)).show(&ctx, |ui| {
                     ui.label(RichText::new(format!("{fps:.0} FPS")).size(16.0).color(Color32::from_rgb(120, 255, 120)).background_color(Color32::from_black_alpha(160)));

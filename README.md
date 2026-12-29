@@ -46,12 +46,24 @@ If a file is missing or didn't copy fully, the app says so in a PS5 notification
 > **Beta:** only this Odyssey part is in beta. It's new, so expect a rough edge here and there. With it off, the game plays exactly as it is.
 
 Click the touchpad and go to the **Odyssey (beta)** tab. You can change these any time, also in a level.
+The extras are in five lists that open and close: Moves and Cappy, Power Moons, Health, On the screen, Challenges. Each one has its own switch.
 
 | Option | What it does |
 | --- | --- |
 | **Mario moves like in Odyssey** | **Off**, **Simple** (animations made for this port, no other files needed) or **Real Odyssey** (Mario's real animations and the real Cappy, from your own copy of Super Mario Odyssey) |
 | **Camera** | The game's own, Free, or Behind Mario: the right stick turns it |
 | **Camera with bosses** | The same as everywhere, from above, or the game's own: for Boom Boom, Pom Pom and Bowser |
+| **Power Moons** | With **Real Odyssey**. Three to five in every level, 351 in all, shaped like the ones in your files and each with its own title. Mario or Cappy takes them. Works from the next start of the game |
+| **Buried moons** | From World 2 on, one of a level's moons is under the ground. A signal gets quicker the nearer Mario is, and he looks around for it. Ground pound on the spot |
+| **Moons open the gates** | Levels locked behind Star Medals also open with that many Power Moons |
+| **Odyssey health** | With **Real Odyssey**. Three hits like in Odyssey, no small Mario and no power-ups. A coin gives one back, a power-up all three. 50 levels hide a Life-Up Heart, and with it there are six. The star still makes Mario invincible |
+| **Bubble rescue** | A fall into a pit costs one heart (or the power-up), and a bubble carries Mario back to safe ground. Lava is still lava |
+| **Mini map** | The level around Mario from above: its ground, coins, Star Medals, moons, enemies, pipes and flags |
+| **Speedrun timer** | Times every level to the flagpole and keeps your best time |
+| **Snapshot mode** | Down on the D-pad stops the game, and you take your picture from anywhere |
+| **Daredevil** | One hit and it's over |
+| **Moon gravity** | Mario jumps and falls like in the Moon Kingdom |
+| **Night** | The sun is down in every level |
 | **Cappy** | Off keeps the cap on Mario's head, all the other moves stay |
 | **Quicker pipes** | Roll or ground pound into a pipe to go straight in |
 | **Odyssey sounds** | Mario's moves, Cappy, pipes and water sound like in Odyssey. Needs `SoundData` in your files |
@@ -61,9 +73,11 @@ Click the touchpad and go to the **Odyssey (beta)** tab. You can change these an
 With **Real Odyssey** Mario also takes hits like in Odyssey (thrown back, without the game stopping), and dozes off when you leave him alone.
 
 **Real Odyssey** needs `ObjectData` (and `SoundData` for the sounds) from your own dump of Super Mario Odyssey, in
-`/data/homebrew/PPSA93190/zakuro-data/odyssey/`. None of its files are in this repository or its releases.
+`/data/homebrew/PPSA93190/zakuro-data/odyssey/`. From `ObjectData` it reads `Mario.szs`, `MarioCap.szs`,
+`MarioHeadTexture.szs`, `CapManHeroEyes.szs`, `PlayerAnimation.szs`, `Shine.szs` (moons), `LifeMaxUpItem.szs` (Life-Up Hearts),
+`MarioColorLuigiCap.szs` and `MarioColorLuigiHeadTexture.szs` (Luigi's Cappy). None of its files are in this repository or its releases.
 
-Not included: capturing enemies, picking things up, 8-bit pipes and two-player Cappy. The controller doesn't vibrate on the PS5.
+Not included: capturing enemies, picking things up, 8-bit pipes and two-player Cappy. Controller vibration is there as a test and off by default: the PS5 accepts it, but nobody has held the controller yet.
 
 ## Status
 

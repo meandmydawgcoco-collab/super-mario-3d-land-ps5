@@ -61,21 +61,29 @@ impl std::fmt::Debug for Layered {
 impl Layered {
     /// romfs, a RomFS in image, w/ the mod in dir over it, None when the mod changes nothing in it
     pub fn new(romfs: &RomFs, image: &[u8], dir: &Path) -> Result<Option<Layered>, FsError> {
+        Layered::of(romfs, image, &[dir])
+    }
+
+    /// the same w/ several mods, each over the ones before it
+    pub fn of(romfs: &RomFs, image: &[u8], dirs: &[&Path]) -> Result<Option<Layered>, FsError> {
         let mut tree = Tree::read(romfs)?;
         let content = tree.content();
         let mut changes = Changes::default();
-        let files = dir.join("romfs");
-        if files.is_dir() {
+        for files in dirs.iter().map(|dir| dir.join("romfs")).filter(|files| files.is_dir()) {
             tree.lay(&files, content, &mut changes)?;
         }
-        let patches = dir.join("romfs_ext");
-        if patches.is_dir() {
+        for patches in dirs.iter().map(|dir| dir.join("romfs_ext")).filter(|patches| patches.is_dir()) {
             tree.patch(&patches, content, (romfs, image), &mut changes)?;
         }
         if !changes.any() {
             return Ok(None);
         }
         Ok(Some(tree.layout(romfs, changes)))
+    }
+
+    /// the name of the file whose bytes start there
+    pub fn name_at(&self, offset: u64) -> Option<String> {
+        RomFs::parse_level3(&self.meta, 0).ok()?.name_at(offset)
     }
 
     /// how many bytes the layered image has

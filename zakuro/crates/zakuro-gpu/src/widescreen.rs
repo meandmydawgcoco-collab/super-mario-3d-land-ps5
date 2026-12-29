@@ -71,6 +71,13 @@ pub fn widen(uniforms: &mut [Vec4; FLOAT_UNIFORMS]) -> usize {
     widen_in(uniforms, PROJECTION..PROJECTION + 4)
 }
 
+/// is something drawn w/ a perspective, not flat like the counters
+pub fn deep(uniforms: &[Vec4; FLOAT_UNIFORMS]) -> bool {
+    let rows = &uniforms[PROJECTION..PROJECTION + 4];
+    let (depth, w) = (length(rows[2]), length(rows[3]));
+    length(rows[0]) > 1e-4 && length(rows[1]) > 1e-4 && w > 1e-4 && depth > 1e-4 && parallel(rows[2], rows[3], depth * w)
+}
+
 /// widens every perspective projection in these uniforms
 fn widen_in(uniforms: &mut [Vec4; FLOAT_UNIFORMS], within: std::ops::Range<usize>) -> usize {
     let Some(aspect) = aspect() else { return 0 };

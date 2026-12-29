@@ -1171,6 +1171,21 @@ fn read_file(system: &mut System, file_id: u32, offset: u64, size: u32, dest: u3
         return 0;
     };
 
+    if size > 0x400 && crate::odyssey::fits(system) {
+        let start = match &file.backing {
+            FileBacking::RomImage { image, offset: base, .. } => image.data().get((base + offset) as usize..(base + offset) as usize + 0x400).map(<[u8]>::to_vec),
+            FileBacking::Layered(layered, image) => {
+                let mut start = vec![0; 0x400];
+                (layered.read(image.data(), offset, &mut start) == 0x400).then_some(start)
+            }
+            _ => None,
+        };
+        if start.is_some_and(|start| crate::minimap::is_list(&start)) {
+            log::debug!("mini map: a list at {offset:#x}, {size:#x} long");
+            system.minimap.read(offset, size);
+        }
+    }
+
     match file.backing {
         FileBacking::RomImage {
             image,

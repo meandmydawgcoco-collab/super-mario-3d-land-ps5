@@ -89,6 +89,11 @@ fn vector(system: &mut System, at: u32) -> V {
 }
 
 impl Walls {
+    /// finds the level's walls while he stands on one of them, for when he's in the air later
+    pub fn know(&mut self, system: &mut System, collider: u32) {
+        self.found(system, collider);
+    }
+
     /// how much of the way from a point along a line is free, 1 for all of it
     /// `collider` is what knows the part Mario stands on, the way into the octree
     pub fn free(&mut self, system: &mut System, collider: u32, from: V, along: V) -> f32 {

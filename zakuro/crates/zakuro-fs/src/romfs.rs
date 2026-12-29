@@ -202,6 +202,18 @@ impl RomFs {
             .ok_or_else(|| FsError::PathNotFound(path.to_owned()))
     }
 
+    /// the name of the file whose bytes start there, counted from the start of the RomFS
+    pub fn name_at(&self, offset: u64) -> Option<String> {
+        let mut pending = vec![self.root().ok()?];
+        while let Some(dir) = pending.pop() {
+            if let Some((_, file)) = self.files(&dir).into_iter().find(|(_, file)| self.header.file_data_offset as u64 + file.data_offset == offset && file.data_size > 0) {
+                return Some(file.name);
+            }
+            pending.extend(self.subdirs(&dir).into_iter().map(|(_, dir)| dir));
+        }
+        None
+    }
+
     /// absolute offset of a file's bytes in the backing image
     pub fn file_data_offset(&self, file: &FileEntry) -> u64 {
         self.base + self.header.file_data_offset as u64 + file.data_offset

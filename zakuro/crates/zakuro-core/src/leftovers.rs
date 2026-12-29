@@ -79,12 +79,12 @@ fn read(d: &[u8]) -> Option<Node> {
         let at = value as usize;
         Some(match kind {
             0xA0 => Node::Text(strings.get(at)?.clone()),
-            0xC0 if deep < 32 => {
+            0xC0 if deep < 200 => {
                 let count = word(d, at)? as usize >> 8;
                 let values = at + 4 + (count + 3 & !3);
                 Node::List((0..count).map(|i| node(d, names, strings, *d.get(at + 4 + i)?, word(d, values + 4 * i)?, deep + 1).map(Rc::new)).collect::<Option<_>>()?)
             }
-            0xC1 if deep < 32 => Node::Parts(
+            0xC1 if deep < 200 => Node::Parts(
                 (0..word(d, at)? as usize >> 8)
                     .map(|i| {
                         let head = word(d, at + 4 + 8 * i)?;
@@ -217,17 +217,51 @@ fn things<'a>(node: &'a mut Node, way: &[&str]) -> Option<&'a mut Vec<Rc<Node>>>
     };
     let next = match node {
         Node::Parts(parts) => parts.get_mut(first.as_bytes())?,
-        Node::List(list) => list.first_mut()?,
+        // the first of the layers that has things
+        Node::List(list) => list.iter_mut().find(|layer| matches!(&***layer, Node::Parts(parts) if matches!(parts.get(b"Infos".as_slice()).map(|infos| &**infos), Some(Node::Parts(infos)) if infos.contains_key(b"ObjInfo".as_slice()))))?,
         _ => return None,
     };
     things(Rc::make_mut(next), rest)
 }
 
-/// the stage's list w/ the leftovers in it
-fn furnish(stage: &[u8]) -> Option<Vec<u8>> {
+/// a thing of a stage as its list has it
+#[derive(Debug, Clone)]
+pub(crate) struct Placed {
+    pub name: String,
+    pub at: [f32; 3],
+    /// in degrees
+    pub turned: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+/// all the things in a stage's archive, none when it's one of lights or sounds
+pub(crate) fn stage_things(archive: &[u8]) -> Option<Vec<Placed>> {
+    let files = narc_files(archive)?;
+    let mut root = read(&files.iter().find(|(name, _)| name == "StageData.byml")?.1)?;
+    let list = things(&mut root, &["AllInfos", "ObjInfo"])?;
+    let mut found = Vec::with_capacity(list.len());
+    for thing in list.iter() {
+        let Node::Parts(parts) = &**thing else { continue };
+        let part = |name: &str| parts.get(name.as_bytes()).map(|part| &**part);
+        let Some(Node::Text(name)) = part("name") else { continue };
+        let three = |names: [&str; 3], other: f32| names.map(|name| if let Some(Node::Plain(0xD2, value)) = part(name) { f32::from_bits(*value) } else { other });
+        found.push(Placed { name: String::from_utf8_lossy(name).into_owned(), at: three(["pos_x", "pos_y", "pos_z"], 0.0), turned: three(["dir_x", "dir_y", "dir_z"], 0.0), scale: three(["scale_x", "scale_y", "scale_z"], 1.0) });
+    }
+    Some(found)
+}
+
+/// something to put into a stage, w/ the second of its numbers if that says something
+pub(crate) struct Thing {
+    pub name: &'static str,
+    pub at: [f32; 3],
+    pub arg1: Option<i32>,
+}
+
+/// the stage's list w/ those things in it
+fn furnish(stage: &[u8], new: &[Thing]) -> Option<Vec<u8>> {
     let mut root = read(stage)?;
     let key = |name: &str| -> Text { name.as_bytes().into() };
-    for way in [&["AllInfos", "ObjInfo"][..], &["LayerInfos", "first", "Infos", "ObjInfo"][..]] {
+    for way in [&["AllInfos", "ObjInfo"][..], &["LayerInfos", "full", "Infos", "ObjInfo"][..]] {
         let list = things(&mut root, way)?;
         let Node::Parts(like) = &**list.iter().find(|thing| matches!(&***thing, Node::Parts(parts) if parts.contains_key(b"Arg0".as_slice())))? else { return None };
         // any thing of the stage, w/ nothing said about it
@@ -239,10 +273,13 @@ fn furnish(stage: &[u8]) -> Option<Vec<u8>> {
                 other => other.clone(),
             });
         }
-        for (number, leftover) in (9000..).zip(&LEFTOVERS) {
+        for (number, leftover) in (9000..).zip(new) {
             let mut thing = like.clone();
             thing.insert(key("name"), Rc::new(Node::Text(key(leftover.name))));
             thing.insert(key("l_id"), Rc::new(Node::Plain(0xD1, number)));
+            if let Some(value) = leftover.arg1 {
+                thing.insert(key("Arg1"), Rc::new(Node::Plain(0xD1, value as u32)));
+            }
             for (axis, value) in ["pos_x", "pos_y", "pos_z"].into_iter().zip(leftover.at).chain(["dir_x", "dir_y", "dir_z"].map(|axis| (axis, 0.0))) {
                 thing.insert(key(axis), Rc::new(Node::Plain(0xD2, value.to_bits())));
             }
@@ -253,7 +290,7 @@ fn furnish(stage: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// a NARC w/ the stage's list in it changed: the new one goes to its end
-fn refill(mut d: Vec<u8>) -> Option<Vec<u8>> {
+pub(crate) fn refill(mut d: Vec<u8>, things: &[Thing]) -> Option<Vec<u8>> {
     if d.get(..4)? != b"NARC" || d.get(16..20)? != b"BTAF" {
         return None;
     }
@@ -268,7 +305,7 @@ fn refill(mut d: Vec<u8>) -> Option<Vec<u8>> {
         let long = usize::from(*d.get(name)?) & 0x7F;
         if d.get(name + 1..name + 1 + long)? == b"StageData.byml" {
             let range = |at| Some(files + 8 + word(&d, at)? as usize);
-            let new = furnish(d.get(range(28 + 8 * i)?..range(32 + 8 * i)?)?)?;
+            let new = furnish(d.get(range(28 + 8 * i)?..range(32 + 8 * i)?)?, things)?;
             d.resize(d.len().next_multiple_of(128), 0);
             let from = (d.len() - files - 8) as u32;
             d.extend(&new);
@@ -283,8 +320,65 @@ fn refill(mut d: Vec<u8>) -> Option<Vec<u8>> {
     None
 }
 
+/// the files of a NARC w/o folders
+pub(crate) fn narc_files(d: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+    let (size, count) = (word(d, 20)? as usize, word(d, 24)? as usize);
+    let names = 16 + size;
+    let files = names + word(d, names + 4)? as usize + 8;
+    let mut name = names + 8 + word(d, names + 8)? as usize;
+    (0..count)
+        .map(|i| {
+            let long = usize::from(*d.get(name)?) & 0x7F;
+            let called = String::from_utf8(d.get(name + 1..name + 1 + long)?.to_vec()).ok()?;
+            name += 1 + long;
+            Some((called, d.get(files + word(d, 28 + 8 * i)? as usize..files + word(d, 32 + 8 * i)? as usize)?.to_vec()))
+        })
+        .collect()
+}
+
+/// a NARC of those files, by their names in order
+pub(crate) fn narc(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut files: Vec<_> = files.iter().collect();
+    files.sort();
+    let mut names = Vec::new();
+    names.extend(8u32.to_le_bytes());
+    names.extend([0, 0, 1, 0]);
+    for (name, _) in &files {
+        names.push(name.len() as u8);
+        names.extend(name.bytes());
+    }
+    names.push(0);
+    // the first file's bytes start at an even 128 from the archive's start, like the others
+    while (16 + 12 + 8 * files.len() + 8 + names.len() + 8) % 128 != 0 {
+        names.push(0xFF);
+    }
+    let (mut places, mut bytes) = (Vec::new(), Vec::new());
+    for (_, file) in &files {
+        bytes.resize(bytes.len().next_multiple_of(128), 0u8);
+        places.extend((bytes.len() as u32).to_le_bytes());
+        bytes.extend(file);
+        places.extend((bytes.len() as u32).to_le_bytes());
+    }
+    bytes.resize(bytes.len().next_multiple_of(128), 0);
+    let mut out = b"NARC\xFE\xFF\x00\x01".to_vec();
+    let total = 16 + 12 + places.len() + 8 + names.len() + 8 + bytes.len();
+    out.extend((total as u32).to_le_bytes());
+    out.extend([16, 0, 3, 0]);
+    out.extend(b"BTAF");
+    out.extend((12 + places.len() as u32).to_le_bytes());
+    out.extend((files.len() as u32).to_le_bytes());
+    out.extend(places);
+    out.extend(b"BTNF");
+    out.extend((8 + names.len() as u32).to_le_bytes());
+    out.extend(names);
+    out.extend(b"GMIF");
+    out.extend((8 + bytes.len() as u32).to_le_bytes());
+    out.extend(bytes);
+    out
+}
+
 /// Yaz0, packed well enough: the game has little room for these
-fn pack(d: &[u8]) -> Vec<u8> {
+pub(crate) fn pack(d: &[u8]) -> Vec<u8> {
     let mut out = b"Yaz0".to_vec();
     out.extend((d.len() as u32).to_be_bytes());
     out.extend([0; 8]);
@@ -332,6 +426,7 @@ pub(crate) fn make(title: &Title, mods: &Path) {
     if std::fs::read_to_string(&note).is_ok_and(|have| have.trim() == VERSION) {
         return;
     }
+    let things = LEFTOVERS.map(|one| Thing { name: one.name, at: one.at, arg1: None });
     let made = || -> Result<(), String> {
         let folder = mods.join("romfs").join("StageData");
         std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
@@ -339,7 +434,7 @@ pub(crate) fn make(title: &Title, mods: &Path) {
             let romfs = title.romfs.as_ref().ok_or("no files")?;
             let file = romfs.lookup(&format!("StageData/{BASE}{part}.szs")).map_err(|error| error.to_string())?;
             let bytes = title.read_romfs(&file, 0, file.data_size as usize).ok_or("a file ends early")?;
-            let bytes = if part == "Map1" { pack(&crate::smo::unpack(bytes).and_then(refill).ok_or("World 1-1 isn't what it should be")?) } else { bytes.to_vec() };
+            let bytes = if part == "Map1" { pack(&crate::smo::unpack(bytes).and_then(|d| refill(d, &things)).ok_or("World 1-1 isn't what it should be")?) } else { bytes.to_vec() };
             std::fs::write(folder.join(format!("{ROOM}{part}.szs")), bytes).map_err(|error| error.to_string())?;
         }
         std::fs::write(&note, VERSION).map_err(|error| error.to_string())
@@ -365,6 +460,12 @@ mod tests {
         let thing = Node::Parts([part("name", Node::Text(b"Coin".as_slice().into())), part("Arg0", Node::Plain(0xD1, 7))].into());
         let root = Node::Parts([part("ObjInfo", Node::List(vec![Rc::new(thing.clone()), Rc::new(thing)]))].into());
         assert_eq!(read(&write(root.clone())), Some(root));
+    }
+
+    #[test]
+    fn an_archive_gives_its_files_back() {
+        let files = vec![("a.byml".to_owned(), vec![1, 2, 3]), ("b.bcmdl".to_owned(), vec![7; 300])];
+        assert_eq!(narc_files(&narc(&files)), Some(files));
     }
 
     #[test]

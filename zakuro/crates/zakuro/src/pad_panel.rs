@@ -316,8 +316,6 @@ impl Tab {
     }
 }
 
-/// what can be had or left w/ the moves
-pub const EXTRAS: [&str; 5] = ["Cappy", "Quicker pipes", "Odyssey sounds", "Cappy with every power-up", "Cappy collects coins"];
 /// the choices on the Odyssey tab
 pub const MOVES: [&str; 3] = ["Off", "Simple", "Real Odyssey (your files)"];
 pub const CAMERAS: [&str; 3] = ["The game's own", "Free", "Behind Mario"];

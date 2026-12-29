@@ -176,4 +176,4 @@ macro_rules! stand_ins {
     ($($name:ident)*) => { $(#[no_mangle] #[allow(non_snake_case)] extern "C" fn $name() -> i32 { unreachable!("only on the console") })* };
 }
 stand_ins!(zakuro_ps5_audio_stop zakuro_ps5_log zakuro_ps5_vulkan_resolver zakuro_ps5_pad_open zakuro_ps5_audio_start zakuro_ps5_game_code zakuro_ps5_game_code_id zakuro_ps5_pad_close
-    zakuro_ps5_pad_poll zakuro_ps5_pad_rumble zakuro_ps5_pad_triggers zakuro_ps5_pad_light zakuro_ps5_audio_queued zakuro_ps5_audio_push sceSystemServiceHideSplashScreen);
+    zakuro_ps5_pad_poll zakuro_ps5_pad_motors zakuro_ps5_pad_triggers zakuro_ps5_pad_light zakuro_ps5_audio_queued zakuro_ps5_audio_push sceSystemServiceHideSplashScreen);

@@ -605,13 +605,21 @@ pub struct Settings {
     pub odyssey_moves: u8,
     /// the folder w/ those files
     pub odyssey_files: Option<PathBuf>,
-    /// w/ those moves: Cappy, quicker pipes and Odyssey's sounds
-    pub odyssey_cappy: bool,
-    pub odyssey_pipes: bool,
-    pub odyssey_sounds: bool,
-    pub odyssey_every_powerup: bool,
-    /// Cappy picks up coins and items
-    pub cappy_collects: bool,
+    /// that game's extras, see zakuro_core::switches; below, how v0.1.2 and before saved the first ones
+    #[serde(skip)]
+    pub switches: zakuro_core::switches::Switches,
+    #[serde(skip_serializing)]
+    pub odyssey_cappy: Option<bool>,
+    #[serde(skip_serializing)]
+    pub odyssey_pipes: Option<bool>,
+    #[serde(skip_serializing)]
+    pub odyssey_sounds: Option<bool>,
+    #[serde(skip_serializing)]
+    pub odyssey_every_powerup: Option<bool>,
+    #[serde(skip_serializing)]
+    pub cappy_collects: Option<bool>,
+    /// the lines of its menu that are open, a bit each
+    pub extras_open: u8,
     /// LB and LT in each other's place in that game, RB and RT too
     pub swap_shoulders: bool,
     /// the controller shakes in that game
@@ -628,6 +636,8 @@ pub struct Settings {
     pub room_address: String,
     pub room_name: String,
     pub room_port: u16,
+    /// the switches as they're saved
+    pub extras: std::collections::BTreeMap<String, bool>,
 }
 
 impl Default for Settings {
@@ -673,11 +683,13 @@ impl Default for Settings {
             smart_layout: false,
             odyssey_moves: 0,
             odyssey_files: None,
-            odyssey_cappy: true,
-            odyssey_pipes: false,
-            odyssey_sounds: false,
-            odyssey_every_powerup: false,
-            cappy_collects: true,
+            switches: Default::default(),
+            odyssey_cappy: None,
+            odyssey_pipes: None,
+            odyssey_sounds: None,
+            odyssey_every_powerup: None,
+            cappy_collects: None,
+            extras_open: 1,
             swap_shoulders: false,
             vibration: false,
             free_camera: 0,
@@ -686,6 +698,7 @@ impl Default for Settings {
             console_id: 0,
             room_address: String::new(),
             room_name: String::new(),
+            extras: Default::default(),
             room_port: zakuro_core::room::DEFAULT_PORT,
         }
     }
@@ -759,6 +772,19 @@ impl Settings {
 
     /// the saved settings, or the defaults when there are none
     pub fn load() -> Settings {
+        let mut settings = Settings::read();
+        let before = [("odyssey_cappy", settings.odyssey_cappy), ("odyssey_pipes", settings.odyssey_pipes), ("odyssey_sounds", settings.odyssey_sounds), ("odyssey_every_powerup", settings.odyssey_every_powerup), ("cappy_collects", settings.cappy_collects)];
+        settings.switches = zakuro_core::switches::Switches::load(|key| settings.extras.get(key).copied().or_else(|| before.iter().find(|(name, _)| *name == key)?.1));
+        settings.keep_switches();
+        settings
+    }
+
+    /// the switches go where they're saved from
+    pub fn keep_switches(&mut self) {
+        self.extras = self.switches.all().map(|(key, on)| (key.to_owned(), on)).collect();
+    }
+
+    fn read() -> Settings {
         let Some(path) = path() else { return Settings::default() };
         match std::fs::read_to_string(&path) {
             Ok(text) => toml::from_str(&text).unwrap_or_else(|error| {

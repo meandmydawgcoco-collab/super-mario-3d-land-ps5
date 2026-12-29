@@ -14,10 +14,10 @@ const REAL_ROOM: u32 = 0x6_0000;
 const REAL_PICTURE: u32 = 0x2_0000;
 const MAGIC: u32 = 0x4341_5059;
 /// what the GPU's addresses of vertices count from
-const VERTEX_BASE: u32 = 0x1800_0000;
+pub(crate) const VERTEX_BASE: u32 = 0x1800_0000;
 /// from a model's resource to the words saying where the first shape's draw commands lie, and their length
-const COMMANDS: u32 = 0x0EA0 - 0x01CC;
-const STRIDE: usize = 36;
+pub(crate) const COMMANDS: u32 = 0x0EA0 - 0x01CC;
+pub(crate) const STRIDE: usize = 36;
 /// thrown Cappy is a little bigger than the cap on the head
 const SIZE: f32 = 1.15;
 
@@ -62,7 +62,7 @@ fn mapped(system: &System, at: u32) -> bool {
 }
 
 /// a model's resource (CMDL) and the list of its parts as the game shows them
-fn model(system: &mut System, actor: u32) -> Option<(u32, u32)> {
+pub(crate) fn model(system: &mut System, actor: u32) -> Option<(u32, u32)> {
     let mut at = actor + 0x78;
     for next in [0x1B4, 0] {
         at = system.memory.read32(at).wrapping_add(next);
@@ -266,20 +266,6 @@ fn texture(system: &mut System, material: u32) -> Option<[u32; 6]> {
     None
 }
 
-/// Luigi is the one being played: a byte in the save file in use, found like the game does
-fn luigi(system: &mut System) -> bool {
-    let mut at = 0x003E_23C4;
-    for next in [0, 0x14, 0x1C, 0x90, 0x1B0, 0x20] {
-        at = system.memory.read32(at + next);
-        if !mapped(system, at) {
-            return false;
-        }
-    }
-    let (files, file) = (system.memory.read32(at + 4), system.memory.read32(at + 8));
-    let place = files.wrapping_add(file.wrapping_mul(0x60)).wrapping_add(0x10);
-    file < 16 && mapped(system, place) && system.memory.read8(place) == 1
-}
-
 /// a 565 picture w/ its reds turned into the green of Luigi's cap; white, black and the eyes stay
 fn greened(picture: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(picture.len());
@@ -389,6 +375,9 @@ impl Hat {
         let mut vertices = vertices;
         let mut texture = texture(system, material)?;
         let mut size = SIZE;
+        let luigi = crate::sounds::luigi(system);
+        let own = real.and_then(|model| model.luigi.as_deref()).filter(|_| luigi);
+        let (real, green) = (own.or(real), luigi && own.is_none());
         if let Some(model) = real {
             let wide = |all: &mut dyn Iterator<Item = f32>| all.fold(0.0f32, |most, x| most.max(x.abs()));
             // as wide as the cap on this Mario's head
@@ -429,7 +418,7 @@ impl Hat {
         let bytes: Vec<u8> = triangles.iter().flatten().flat_map(|&i| (i as u16).to_le_bytes()).collect();
         system.memory.write_bytes(self.at + corners, &bytes);
         if let Some(model) = real {
-            let green = luigi(system).then(|| greened(&model.texture));
+            let green = green.then(|| greened(&model.texture));
             system.memory.write_bytes(self.at + REAL_PICTURE, green.as_ref().unwrap_or(&model.texture));
             let (wide, high) = crate::smo::PICTURE;
             // 565, repeating both ways, smooth, no smaller copies

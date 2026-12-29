@@ -34,7 +34,7 @@ pub enum Action {
     /// pick the picture the cameras see
     ChooseCameraPicture,
     /// how Mario moves, and the camera, in Super Mario 3D Land
-    Odyssey(u8, [u8; 2], [bool; 5]),
+    Odyssey(u8, [u8; 2], zakuro_core::switches::Switches),
     /// pick the folder w/ the player's Odyssey files
     ChooseOdysseyFiles,
     /// save the game's state to the chosen slot, or load it from there
@@ -72,7 +72,7 @@ pub enum Action {
 #[derive(Default)]
 pub struct Menus {
     /// Super Mario 3D Land's choices for the paused menu, none for other games
-    pub odyssey: Option<(u8, [u8; 2], [bool; 5])>,
+    pub odyssey: Option<(u8, [u8; 2], zakuro_core::switches::Switches)>,
     /// the menu over a running game
     pub menu_open: bool,
     /// the cheats window, and the cheat being written in it
@@ -483,7 +483,7 @@ impl Menus {
                 if let Some(program_id) = program_id.filter(|_| wide(ui, "Settings for this game")) {
                     self.game_settings = Some((program_id, name.to_owned()));
                 }
-                if let Some((moves, [camera, bosses], extras)) = self.odyssey {
+                if let Some((moves, [camera, bosses], extras)) = self.odyssey.clone() {
                     ui.add_space(4.0);
                     ui.label("Mario moves like in Odyssey (beta)");
                     let (mut new_moves, mut new_camera) = (usize::from(moves), usize::from(camera));
@@ -498,10 +498,20 @@ impl Menus {
                     if new_moves == 2 && wide(ui, "Pick the Odyssey files...") {
                         actions.push(Action::ChooseOdysseyFiles);
                     }
-                    let mut new_extras = extras;
-                    if new_moves != 0 {
-                        for (extra, name) in new_extras.iter_mut().zip(crate::pad_panel::EXTRAS) {
-                            ui.checkbox(extra, name);
+                    let mut new_extras = extras.clone();
+                    {
+                        use zakuro_core::switches::{GROUPS, SWITCHES};
+                        for (group, (name, about)) in GROUPS.iter().enumerate() {
+                            egui::CollapsingHeader::new(*name).id_salt(("extras", group)).show(ui, |ui| {
+                                for (which, switch) in SWITCHES.iter().enumerate().filter(|(_, switch)| switch.group == group) {
+                                    let mut on = new_extras.at(which);
+                                    let real = !switch.files || new_moves == 2;
+                                    let hint = if real { switch.about.to_owned() } else { format!("Only with the moves on Real Odyssey. {}", switch.about) };
+                                    if ui.checkbox(&mut on, switch.name).on_hover_text(hint).changed() {
+                                        new_extras.set(which, on);
+                                    }
+                                }
+                            }).header_response.on_hover_text(*about);
                         }
                     }
                     ui.label("Camera");
@@ -509,7 +519,7 @@ impl Menus {
                     let mut new_bosses = usize::from(bosses);
                     ui.label("Camera with bosses");
                     list(ui, "boss camera", &mut new_bosses, crate::pad_panel::BOSS_CAMERAS);
-                    if (new_moves, new_camera, new_bosses, new_extras) != (usize::from(moves), usize::from(camera), usize::from(bosses), extras) {
+                    if (new_moves, new_camera, new_bosses, &new_extras) != (usize::from(moves), usize::from(camera), usize::from(bosses), &extras) {
                         actions.push(Action::Odyssey(new_moves as u8, [new_camera as u8, new_bosses as u8], new_extras));
                     }
                     ui.add_space(4.0);

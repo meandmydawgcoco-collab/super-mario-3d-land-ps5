@@ -296,11 +296,35 @@ int scePadSetTriggerEffect(int32_t handle, const void *param);
  * return 0 without touching the pad until each is checked on a real controller. */
 #define ZAKURO_DUALSENSE_EFFECTS 0
 
+/* what the older ports call: still nothing, they have no setting for it */
 int zakuro_ps5_pad_rumble(int32_t handle, uint8_t large, uint8_t small)
 {
-    if (!ZAKURO_DUALSENSE_EFFECTS) return 0;
+    (void)handle; (void)large; (void)small;
+    return 0;
+}
+
+int scePadSetVibrationMode(int32_t handle, int32_t mode);
+
+/* The two motors alone, and only for a game whose own setting asks for it (off unless the player turns it on).
+ * Like the ports that do this on real consoles (RecompStore's Porpoise, sonic-riders-recomp, XPSemu): the pad is
+ * put in its compatible mode, 2, once before the first one, and it's only called when the strength changes. */
+int zakuro_ps5_pad_motors(int32_t handle, uint8_t large, uint8_t small)
+{
+    static int32_t ready = -1;
+    static uint8_t now[2];
+    if (handle < 0) return handle;
+    if (ready != handle) {
+        if (large == 0 && small == 0) return 0;
+        const int mode = scePadSetVibrationMode(handle, 2);
+        if (mode < 0) return mode;
+        ready = handle;
+        now[0] = now[1] = 0;
+    }
+    if (now[0] == large && now[1] == small) return 0;
     const uint8_t motors[2] = { large, small };
-    return scePadSetVibration(handle, motors);
+    const int said = scePadSetVibration(handle, motors);
+    if (said >= 0) { now[0] = large; now[1] = small; }
+    return said;
 }
 
 int zakuro_ps5_pad_light(int32_t handle, uint8_t red, uint8_t green, uint8_t blue)

@@ -38,8 +38,8 @@ const JUMPED: f32 = 2000.0;
 /// how far up or down he gets from the middle of the picture
 const LAG: f32 = 420.0;
 /// what a camera sees from top to bottom, in degrees: most of them 45, some in the clouds 10. In the camera, where that is
-const ANGLE: u32 = 0x3C;
-const USUAL: f32 = 45.0;
+pub(crate) const ANGLE: u32 = 0x3C;
+pub(crate) const USUAL: f32 = 45.0;
 /// ten seconds: narrow paths of clouds are run along sideways, a camera turning behind him would lead him off them
 const SETTLE: u32 = 600;
 /// how far things stay there while it's on, the game's own cameras show 2000
@@ -47,7 +47,7 @@ const SIGHT: f32 = 20000.0;
 /// how far in front of a wall it stands
 const MARGIN: f32 = 60.0;
 /// between walls it can't be nearer than this, w/ this much room it stays as it is, and looks this far to its sides
-const CLOSEST: f32 = 120.0;
+const CLOSEST: f32 = 260.0;
 const ENOUGH: f32 = 420.0;
 const SIDE: f32 = 70.0;
 /// going up over him: radians a step and how many
@@ -117,6 +117,7 @@ pub struct FreeCamera {
     room_left: Option<f32>,
     /// how much higher than the game has it the level's own camera is held, for Odyssey's high jumps
     lift: f32,
+    show: Option<Show>,
 }
 
 /// where the copied table's page has the lift: what's in the camera now, what's wanted, the game's `calc`, then the code
@@ -197,7 +198,7 @@ fn mapped(system: &System, at: u32) -> bool {
 }
 
 /// the camera the game's looking through now
-fn current(system: &mut System, actor: u32) -> Option<u32> {
+pub(crate) fn current(system: &mut System, actor: u32) -> Option<u32> {
     let view = system.memory.read32(actor + 0x84);
     let director = view.wrapping_sub(0x9C);
     if !mapped(system, view) || !mapped(system, director) || system.memory.read32(director) != DIRECTOR {
@@ -276,8 +277,103 @@ fn between(from: f32, to: f32) -> f32 {
     (to - from + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
 
+/// he shows a moon he got: from in front of him and nearer, like Odyssey's
+const SHOW_FAR: f32 = 640.0;
+const SHOW_TILT: f32 = 0.12;
+/// frames to there and back again
+const SHOW_IN: f32 = 24.0;
+
+/// the picture where he shows a moon: his view when it began, how far it is on its way there, and where it goes
+#[derive(Debug, Clone, Copy)]
+struct Show {
+    from: [f32; 3],
+    target: [f32; 3],
+    way: f32,
+    to: Option<([f32; 3], [f32; 3])>,
+}
+
+/// true while it's at it
+fn show(system: &mut System, state: &mut FreeCamera) -> Option<bool> {
+    let wins = system.odyssey.wins().is_some();
+    if !wins && state.show.is_none() {
+        return Some(false);
+    }
+    let actor = odyssey::actor(system)?;
+    let (block, _, _) = odyssey::player(system)?;
+    let camera = current(system, actor)?;
+    if state.show.is_none() || state.taken.is_none_or(|(taken, _)| taken != camera) {
+        if state.show.is_some() {
+            // another camera of the game's: that one's turn
+            state.show = None;
+            return Some(false);
+        }
+        give_back(system, state);
+        let table = system.memory.read32(camera);
+        if !TABLES.contains(&table) {
+            return Some(false);
+        }
+        copy(system, state, table)?;
+        system.memory.write32(camera, state.room);
+        state.taken = Some((camera, table));
+        let (from, target) = (read(system, camera + 0x14), read(system, camera + 0x20));
+        let mario = read(system, block);
+        let to = [mario[0], mario[1] + LOOK_AT + 25.0, mario[2]];
+        let angle = system.memory.read32(camera + ANGLE);
+        let angle = if mapped(system, angle) { f32::from_bits(system.memory.read32(angle)) } else { USUAL };
+        let lens = if (5.0..=90.0).contains(&angle) { (USUAL.to_radians() / 2.0).tan() / (angle.to_radians() / 2.0).tan() } else { 1.0 };
+        let way = [from[0] - target[0], from[2] - target[2]];
+        let flat = way[0].hypot(way[1]).max(1.0);
+        let far = SHOW_FAR * lens;
+        let player = system.memory.read32(actor + 0x74);
+        let collider = system.memory.read32(player + 8);
+        let yaw = way[0].atan2(way[1]);
+        // from where it is, or the nearest side there's room on
+        let mut best = (0.0f32, [0.0f32; 3]);
+        for turn in [0.0f32, 40.0, -40.0, 80.0, -80.0, 120.0, -120.0, 160.0, -160.0] {
+            let yaw = yaw + if flat > 1.0 { turn.to_radians() } else { 0.0 };
+            let away = [yaw.sin() * SHOW_TILT.cos() * far, SHOW_TILT.sin() * far, yaw.cos() * SHOW_TILT.cos() * far];
+            let free = state.walls.free(system, collider, to, away.map(|v| v * (1.0 + MARGIN / far))).min(1.0);
+            if free > best.0 + 0.1 {
+                best = (free, away);
+            }
+            if best.0 >= 0.95 {
+                break;
+            }
+        }
+        // nowhere, or a good look at him already: he does it where he is
+        let now = length(std::array::from_fn(|i| from[i] - to[i]));
+        let to = (!(now <= far && now > far * 0.55) && best.0 > 0.45).then(|| (std::array::from_fn(|i| to[i] + best.1[i] * best.0), to));
+        state.show = Some(Show { from, target, way: 0.0, to });
+    }
+    let mut show = state.show?;
+    show.way = (show.way + if wins { 1.0 / SHOW_IN } else { -1.0 / SHOW_IN }).clamp(0.0, 1.0);
+    let ease = show.way * show.way * (3.0 - 2.0 * show.way);
+    if let Some((from, target)) = show.to {
+        let part = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * ease);
+        write(system, camera + 0x14, part(show.from, from));
+        write(system, camera + 0x20, part(show.target, target));
+        write(system, camera + 0x2C, [0.0, 1.0, 0.0]);
+    }
+    state.show = (wins || show.way > 0.0).then_some(show);
+    if state.show.is_none() {
+        give_back(system, state);
+    }
+    Some(true)
+}
+
 /// once a frame, after the game's own
 pub fn run(system: &mut System) {
+    if system.odyssey.wins().is_some() || system.freecam.show.is_some() {
+        let mut state = std::mem::take(&mut system.freecam);
+        let shows = show(system, &mut state);
+        if shows.is_none() {
+            state.show = None;
+        }
+        system.freecam = state;
+        if shows == Some(true) {
+            return;
+        }
+    }
     let fight = system.freecam.boss != Boss::Same && odyssey::actor(system).and_then(|actor| current(system, actor)).is_some_and(|camera| fighting(&named(system, camera)));
     let mode = match system.freecam.boss {
         Boss::Above if fight => if system.freecam.mode == Mode::Off { Mode::Free } else { system.freecam.mode },

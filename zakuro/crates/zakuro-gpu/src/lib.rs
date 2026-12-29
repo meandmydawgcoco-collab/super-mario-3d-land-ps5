@@ -21,6 +21,8 @@ pub mod state;
 pub mod tev;
 pub mod texture;
 pub mod widescreen;
+pub mod night;
+pub mod snapshot;
 
 use format::ColorFormat;
 pub use interpolation::Matches;
@@ -189,6 +191,7 @@ pub struct Gpu {
     pub busy: std::time::Duration,
     /// decoded textures and the lighting tables, kept across draws
     resources: raster::Resources,
+    night: night::Night,
     /// frame interpolation's record of the draws, none while it's off
     interpolation: Option<interpolation::Interpolation>,
     /// the copy of the registers and shader units that walks each command list ahead of the real walk, see scout
@@ -231,6 +234,7 @@ impl Gpu {
             vertices_drawn: 0,
             busy: std::time::Duration::ZERO,
             resources: raster::Resources::default(),
+            night: Default::default(),
             interpolation: None,
             scout: None,
             scouting: false,
@@ -1093,13 +1097,29 @@ impl Gpu {
     #[inline(never)]
     fn draw<M: GpuMemory>(&mut self, memory: &mut M, renderer: &mut dyn Renderer, indexed: bool) {
         // widescreen: the top screen's 3D projection drawn wider for this draw, the game's own put back after
+        let top = widescreen::draws_top_screen(self.internal[REG_FRAMEBUFFER_DIMENSIONS]);
+        let snapshot = top && snapshot::on();
+        if snapshot && (self.internal[REG_DEPTH_COLOR_MASK] & 1 == 0 || !widescreen::deep(&self.vertex_shader.float_uniforms)) {
+            return;
+        }
         let unwidened = self.widen_projection();
+        let unmoved = snapshot.then(|| self.vertex_shader.float_uniforms.clone());
+        if snapshot {
+            snapshot::look(&mut self.vertex_shader.float_uniforms);
+        }
         let viewport = self.giant_viewport(memory, indexed);
+        let dark = night::on() && top && widescreen::deep(&self.vertex_shader.float_uniforms) && self.night.begin(&mut self.internal[..], &mut self.resources.fog_table);
         self.draw_shaded(memory, renderer, indexed);
+        if dark {
+            self.night.end(&mut self.internal[..], &mut self.resources.fog_table);
+        }
         if let Some(registers) = viewport {
             for (register, value) in GIANT_REGISTERS.into_iter().zip(registers) {
                 self.internal[register] = value;
             }
+        }
+        if let Some(uniforms) = unmoved {
+            self.vertex_shader.float_uniforms = uniforms;
         }
         if let Some(uniforms) = unwidened {
             self.vertex_shader.float_uniforms = uniforms;

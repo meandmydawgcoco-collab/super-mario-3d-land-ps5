@@ -10,14 +10,15 @@ use std::sync::Arc;
 use zakuro_cpu::Bus;
 
 /// the parts of the list Mario and Cappy use
-const LISTS: [&str; 7] = ["Mario", "MarioFoot", "MarioShakeNoise", "MarioVoice", "Dokan", "DokanCommon", "PossessCap"];
+const LISTS: [&str; 9] = ["Moon", "CounterLife", "Mario", "MarioFoot", "MarioShakeNoise", "MarioVoice", "Dokan", "DokanCommon", "PossessCap"];
 /// moves whose sounds are read, by how their names begin
-const MOVES: [&str; 30] = [
+const MOVES: [&str; 31] = [
     "Brake", "ClashWorldStandUp", "Hip", "Jump", "Rolling", "Land", "Spin", "Squat", "StartSpin", "Wall", "Swim", "HeadSl", "DiveIn", "Dokan", "FlyingWait", "Trample", "Damage", "Kick", "Pole", "TouchJump", "Push", "DashTurn", "Slide", "Brake", "Turn", "Run", "Dash",
-    "Snooze", "Sleep", "WaitRelax",
+    "Snooze", "Sleep", "WaitRelax", "TractorBubble",
 ];
 /// what's played by something happening and not by an animation
-const EVENTS: [&str; 20] = [
+const EVENTS: [&str; 25] = [
+    "GotShine", "vDemoGetShine", "LifeAlert", "UiItemGet", "CounterLifeMaxLost",
     "Land", "RunL", "RunR", "Accel", "AccelSecond", "RollingLand", "Throw", "Catch", "HitColStatic", "WaterIn", "WaterOut", "PlWaterIn", "PlWaterInMedSlow", "PlWaterOut", "SwimIntoWater", "SwimOutWater", "DokanDirectIn", "DokanIn", "StepLight", "SwimStand",
 ];
 /// how Odyssey turns a sound's volume into loudness, measured in its own output, and how loud 3D Land is next to it
@@ -228,8 +229,8 @@ struct Sounds {
 }
 
 impl Sounds {
-    fn open(folder: &Path) -> Option<Sounds> {
-        let list = std::fs::read(folder.join("SeData.bfsar")).ok()?;
+    fn open(folder: &Path, list: &str, archives: &[&str]) -> Option<Sounds> {
+        let list = std::fs::read(folder.join(list)).ok()?;
         let texts = block(&list, 0x2000)?.0 + 8;
         let mut by_number = Vec::new();
         for i in 0..2 {
@@ -243,7 +244,7 @@ impl Sounds {
             }
         }
         let info = block(&list, 0x2001)?.0 + 8;
-        let archives: Vec<_> = ["SeResourceStd2nd.aras", "SeResourceStdSystem.aras"].iter().filter_map(|name| Archive::open(&folder.join(name))).collect();
+        let archives: Vec<_> = archives.iter().filter_map(|name| Archive::open(&folder.join(name))).collect();
         let mut sounds = Sounds { list, info, names: HashMap::new(), archives, small: HashMap::new(), waves: HashMap::new() };
         let table = sounds.table(0x2100)?;
         for i in 0..u32_at(&sounds.list, table)? as usize {
@@ -517,6 +518,11 @@ fn wave(b: &[u8]) -> Option<Wave> {
     Some(Wave { rate: rate as f32, data: sum.into_iter().map(|v| (v / over) as i16).collect(), again: (looped && again < count).then_some(again) })
 }
 
+/// what's played when a moon is his
+pub const TUNE: &str = "WsdRsBgmJgSubMoon";
+/// and a Life-Up Heart's
+pub const HEART: &str = "WsdLifeMaxUp";
+
 impl Book {
     pub fn is_empty(&self) -> bool {
         self.plays.is_empty()
@@ -527,7 +533,7 @@ impl Book {
         let folder = folder(objects).ok_or("there is no SoundData folder next to Odyssey's ObjectData")?;
         let all = std::fs::read(folder.join("SeDataBase.szs")).map_err(|error| format!("SeDataBase.szs: {error}"))?;
         let all = unpack(&all).ok_or("SeDataBase.szs can't be unpacked")?;
-        let mut sounds = Sounds::open(&folder).ok_or("SeData.bfsar can't be read")?;
+        let mut sounds = Sounds::open(&folder, "SeData.bfsar", &["SeResourceStd2nd.aras", "SeResourceStdSystem.aras"]).ok_or("SeData.bfsar can't be read")?;
         let mut book = Book::default();
         let mut lists = Vec::new();
         for name in LISTS {
@@ -586,6 +592,17 @@ impl Book {
                     book.plays.insert(name, Play { parts, one: play.get("IsModeRandom").flag(), level: play.get("IsLevel").flag(), ends: play.get("IsStopAtActionEnd").flag(), voice });
                 }
             }
+        }
+        // the tune for a moon is with the music
+        let mut tune = Sounds::open(&folder, "BgmData.bfsar", &["BgmResourceStdPrefetch.aras", "BgmResourceStd1st.aras", "BgmResourceStd2nd.aras", "BgmData.aras"]);
+        for (name, delay) in [(TUNE, 14.0), (HEART, 0.0)] {
+            let Some(takes) = tune.as_mut().and_then(|music| music.takes(name)).filter(|takes| !takes.is_empty()) else {
+                log::warn!("sounds: no {name} in BgmData.bfsar");
+                continue;
+            };
+            // the moon's 14 frames in, says Odyssey's list
+            let part = Part { takes, delay, delay_random: 0.0, semitones: 0.0, semitones_random: 0.0, loud: 1.0, loud_random: 0.0, fade: 0.0, fade_random: 0.0, dull: None, longest: None, speed: None, far: None };
+            book.plays.insert(name.to_owned(), Play { parts: vec![part], one: false, level: false, ends: false, voice: false });
         }
         log::info!("sounds: {} of Odyssey's sounds for {} moves", book.plays.len(), book.moves.len());
         Ok(book)

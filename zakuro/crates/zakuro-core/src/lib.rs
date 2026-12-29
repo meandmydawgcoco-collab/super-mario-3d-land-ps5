@@ -15,6 +15,15 @@ pub mod microphone;
 pub mod mods;
 pub mod cappy;
 pub mod freecam;
+pub mod hearts;
+pub mod medals;
+pub mod minimap;
+pub mod gates;
+pub mod rescue;
+pub mod timer;
+pub mod snapshot;
+pub mod shown;
+pub mod moons;
 mod hits;
 mod walls;
 mod clip;
@@ -36,6 +45,7 @@ pub mod services;
 #[cfg(feature = "ps5")]
 pub mod ps5;
 pub mod state;
+pub mod switches;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -74,6 +84,8 @@ pub struct Config {
     pub texture_packs: bool,
     /// the RomFS mods in the data folder are used (the PS5 settings' Game file mods)
     pub romfs_mods: bool,
+    /// Super Mario 3D Land: Power Moons in its levels
+    pub moons: bool,
     /// the title's update CIA, whose code and data it runs
     pub update: Option<std::path::PathBuf>,
     /// the title's DLC CIAs
@@ -116,6 +128,7 @@ impl Default for Config {
             hardware_renderer: false,
             texture_packs: true,
             romfs_mods: true,
+            moons: false,
             update: None,
             dlc: Vec::new(),
             enhancements: std::collections::BTreeMap::new(),
@@ -180,6 +193,16 @@ pub struct System {
     pub freecam: freecam::FreeCamera,
     /// the stage the map leads to, w/ what was there
     pub rooms: rooms::Rooms,
+    pub gates: gates::Gates,
+    pub moons: moons::Moons,
+    pub minimap: minimap::MiniMap,
+    pub timer: timer::Timer,
+    pub snapshot: snapshot::Snapshot,
+    /// the bubble around Mario, where it is in the picture
+    bubble: Option<shown::Bubble>,
+    /// 3D Land's levels at night
+    pub night: bool,
+    pub medals: medals::Medals,
     /// the pages of teleports, leftovers and the way out when stuck
     pub backstage: backstage::Backstage,
     /// when the controller shakes
@@ -293,6 +316,14 @@ impl System {
             mixer: Default::default(),
             freecam: Default::default(),
             rooms: Default::default(),
+            gates: Default::default(),
+            moons: Default::default(),
+            minimap: Default::default(),
+            timer: Default::default(),
+            snapshot: Default::default(),
+            bubble: None,
+            night: false,
+            medals: Default::default(),
             backstage: Default::default(),
             rumble: Default::default(),
             config,
@@ -363,11 +394,32 @@ impl System {
     /// runs one frame of emulation
     pub fn run_frame(&mut self) -> FrameOutcome {
         // HID samples its inputs on its own, pressed or not
+        let mut snapshot = std::mem::take(&mut self.snapshot);
+        snapshot.frame(self);
+        self.snapshot = snapshot;
         let input = self.services.hid.input;
         self.idle_interrupted(false);
         services::hid::update(self, input);
         cheats::run(self);
         odyssey::run(self);
+        let mut medals = self.medals;
+        medals.frame(self);
+        self.medals = medals;
+        let mut minimap = std::mem::take(&mut self.minimap);
+        minimap.frame(self);
+        self.minimap = minimap;
+        let mut timer = std::mem::take(&mut self.timer);
+        timer.frame(self);
+        self.timer = timer;
+        zakuro_gpu::night::set(self.night && odyssey::fits(self) && odyssey::player(self).is_some());
+        if self.config.moons {
+            let mut moons = std::mem::take(&mut self.moons);
+            moons.frame(self);
+            let mut gates = std::mem::take(&mut self.gates);
+            gates.frame(self, moons.total(self));
+            self.gates = gates;
+            self.moons = moons;
+        }
         freecam::run(self);
         // run up to the boundary step() would end the frame at and end it here once,
         // not again when the next frame's first step sees it passed
@@ -380,17 +432,24 @@ impl System {
             }
         }
         self.next_frame_boundary = self.cpu.cycles + CYCLES_PER_FRAME;
+        self.bubble = shown::Bubble::now(self);
         self.end_frame();
         FrameOutcome::Completed
     }
 
     /// runs a function of the game's to its return in the interpreter, between frames, like an interrupt would:
-    /// the registers are put back after, the stack it uses is below the running thread's, an svc stops it
+    /// the registers are put back after, the stack it uses is below the main thread's, an svc stops it
     /// (a function that'd wait or call the kernel isn't one to call this way), returns its r0
     pub fn call_guest(&mut self, function: u32, args: &[u32], most: usize) -> Result<u32, String> {
         const RETURN: u32 = 0xFFFF_FFF0;
         let saved = self.cpu.clone();
-        let sp = (saved.regs[13].wrapping_sub(0x1000)) & !7;
+        // the game's own thread is the one w/ room on its stack: a loader's is a few KiB, and what's below it is the game's data
+        if self.kernel.current_thread != Some(0) {
+            if let Some(main) = self.kernel.threads.first().filter(|main| main.name == "main" && main.status != kernel::thread::ThreadStatus::Dead) {
+                main.context.restore_to(&mut self.cpu);
+            }
+        }
+        let sp = (self.cpu.regs[13].wrapping_sub(0x1000)) & !7;
         for (index, &arg) in args.iter().take(4).enumerate() {
             self.cpu.regs[index] = arg;
         }

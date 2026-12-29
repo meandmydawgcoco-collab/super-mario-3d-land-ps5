@@ -110,7 +110,7 @@ fn decompressed(bytes: Vec<u8>, title: &Title) -> Vec<u8> {
 }
 
 /// lays the title's mods over it, logging what they changed
-pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
+pub fn lay(title: &mut Title, data_dir: Option<&Path>, moons: bool) {
     let Some(data_dir) = data_dir else {
         return;
     };
@@ -118,14 +118,20 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
     if title.program_id() == 0x0004_0000_0005_3F00 {
         crate::leftovers::make(title, &dir);
     }
-    if !dir.is_dir() {
+    let moons = Some(crate::moons::dir(data_dir)).filter(|_| moons && title.program_id() == 0x0004_0000_0005_3F00);
+    if let Some(moons) = &moons {
+        crate::moons::make(title, moons);
+    }
+    if !dir.is_dir() && moons.is_none() {
         return;
     }
     if let Some((_, exheader)) = exheader(title, data_dir) {
         log::info!("mods: the game's exheader is {}", dir.join(EXHEADER).display());
         title.exheader = exheader;
     }
-    match title.lay_mods(&dir) {
+    let mut dirs = vec![dir.as_path()];
+    dirs.splice(..0, moons.as_deref());
+    match title.lay_all(&dirs) {
         Ok(Some(changes)) => log::info!(
             "mods from {}: {} files replaced, {} added, {} patched, {} removed",
             dir.display(),

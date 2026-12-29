@@ -32,7 +32,7 @@ extern "C" {
     fn zakuro_ps5_pad_open() -> i32;
     fn zakuro_ps5_pad_poll(handle: i32, sample: *mut Sample);
     fn zakuro_ps5_pad_close(handle: i32);
-    fn zakuro_ps5_pad_rumble(handle: i32, large: u8, small: u8) -> i32;
+    fn zakuro_ps5_pad_motors(handle: i32, large: u8, small: u8) -> i32;
     fn zakuro_ps5_pad_light(handle: i32, red: u8, green: u8, blue: u8) -> i32;
     fn zakuro_ps5_pad_triggers(handle: i32, mode: u32, first: u8, second: u8, third: u8) -> i32;
     fn zakuro_ps5_audio_start() -> i32;
@@ -527,6 +527,8 @@ fn run(game: &Path, update: Option<PathBuf>, code: Option<PathBuf>, data_dir: &P
         data_dir: Some(data_dir.to_path_buf()),
         texture_packs: app("texture_packs") == 1,
         romfs_mods: app("romfs_mods") == 1,
+        // they go into the levels before the game starts
+        moons: std::fs::read_to_string(data_dir.join("mario-3d-land-ps5.txt")).is_ok_and(|text| ["odyssey_moons = 1", "odyssey_moves = 2"].iter().all(|line| text.lines().any(|have| have.trim() == *line))),
         interpolate: app("interpolate") == 1,
         language: [1, 2, 3, 4, 5][usize::from(app("language")).min(4)],
         ..Config::default()
@@ -617,11 +619,13 @@ fn run(game: &Path, update: Option<PathBuf>, code: Option<PathBuf>, data_dir: &P
             presenter.set_top_width(width);
         }
         if let Some((large, small, ms)) = effects.rumble {
-            let said = unsafe { zakuro_ps5_pad_rumble(pad.handle, large, small) };
-            report(&format!("rumble {large} {small} for {ms} ms: {said:#x}"));
+            let said = unsafe { zakuro_ps5_pad_motors(pad.handle, large, small) };
+            if said < 0 || rumble_until.is_none() {
+                report(&format!("rumble {large} {small} for {ms} ms: {said:#x}"));
+            }
             rumble_until = Some(frames + u64::from(ms).div_ceil(16).max(1));
         } else if rumble_until.is_some_and(|until| frames >= until) {
-            unsafe { zakuro_ps5_pad_rumble(pad.handle, 0, 0) };
+            unsafe { zakuro_ps5_pad_motors(pad.handle, 0, 0) };
             rumble_until = None;
         }
         if let Some(next) = effects.triggers.filter(|next| *next != triggers) {

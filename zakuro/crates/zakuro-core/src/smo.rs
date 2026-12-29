@@ -29,6 +29,7 @@ pub struct Smo {
     joints: Vec<Joint>,
     /// Cappy as he's thrown, if his files are there
     pub cappy: Option<Model>,
+    pub moon: Option<Moon>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,9 +45,23 @@ pub struct Model {
     pub corners: Vec<Corner>,
     pub triangles: Vec<[usize; 3]>,
     pub texture: Vec<u8>,
+    /// the one of Odyssey's Luigi outfit, for Luigi
+    pub luigi: Option<Box<Model>>,
 }
 
 pub const PICTURE: (usize, usize) = (512, 256);
+
+/// a Power Moon for one draw, its pictures like a model's but `MOON_PICTURE` big: as it is, and as one that was found before
+#[derive(Debug)]
+pub struct Moon {
+    pub corners: Vec<Corner>,
+    pub triangles: Vec<[usize; 3]>,
+    pub pictures: [Vec<u8>; 2],
+    /// a Life-Up Heart, when its file is there
+    pub heart: Option<Box<Moon>>,
+}
+
+pub const MOON_PICTURE: (usize, usize) = (256, 256);
 
 impl Smo {
     /// `folder` is the one w/ `ObjectData` in it, or one above it
@@ -60,11 +75,26 @@ impl Smo {
         let moves = load("PlayerAnimation")?;
         let list = animations(&moves).ok_or("PlayerAnimation.szs has no animations")?;
         let joints = skeleton(&load("Mario")?).ok_or("Mario.szs has no skeleton")?;
-        let cappy = (|| cappy(&load("MarioCap").ok()?, &load("CapManHeroEyes").ok()?, &load("MarioHeadTexture").ok()?))();
+        let cap = |name: &str, pictures: &str| cappy(&load(name).ok()?, &load("CapManHeroEyes").ok()?, &load(pictures).ok()?, name);
+        let mut cappy = cap("MarioCap", "MarioHeadTexture");
+        if let Some(cappy) = &mut cappy {
+            cappy.luigi = cap("MarioColorLuigiCap", "MarioColorLuigiHeadTexture").map(Box::new);
+            log::info!("Odyssey's files: Luigi's Cappy {}", if cappy.luigi.is_some() { "is his outfit's own" } else { "is Mario's in green, his outfit's isn't there" });
+        }
         if cappy.is_none() {
             log::warn!("Odyssey's files: Cappy can't be read from them, he looks like Mario's own cap");
         }
-        Ok(Smo { moves, list, joints, cappy })
+        let mut moon = (|| moon(&load("Shine").ok()?))();
+        if let Some(moon) = &mut moon {
+            moon.heart = (|| heart(&load("LifeMaxUpItem").ok()?))().map(Box::new);
+            if moon.heart.is_none() {
+                log::warn!("Odyssey's files: there is no Life-Up Heart to read in them");
+            }
+        }
+        if moon.is_none() {
+            log::warn!("Odyssey's files: there is no Power Moon to read in them");
+        }
+        Ok(Smo { moves, list, joints, cappy, moon })
     }
 
     /// one of Mario's animations for a skeleton like 3D Land's, `frames` long (half of Odyssey's frames if None, it runs twice
@@ -294,10 +324,15 @@ fn name_at(b: &[u8], at: usize) -> Option<String> {
 
 /// Yaz0
 pub(crate) fn unpack(d: &[u8]) -> Option<Vec<u8>> {
+    unpack_some(d, usize::MAX)
+}
+
+/// no more than the first so many bytes of it
+pub(crate) fn unpack_some(d: &[u8], most: usize) -> Option<Vec<u8>> {
     if d.get(..4)? != b"Yaz0" {
-        return Some(d.to_vec());
+        return Some(d[..d.len().min(most)].to_vec());
     }
-    let size = u32::from_be_bytes(d.get(4..8)?.try_into().ok()?) as usize;
+    let size = (u32::from_be_bytes(d.get(4..8)?.try_into().ok()?) as usize).min(most);
     let mut out = Vec::with_capacity(size.min(1 << 28));
     let mut at = 16;
     while out.len() < size {
@@ -489,17 +524,17 @@ fn curve_at(b: &[u8], at: usize, time: f32) -> Option<f32> {
 }
 
 /// Mario's cap w/ open eyes on it. The picture: the cap's at the left, repeating downwards, the lids' and the pupils' at the right
-fn cappy(cap: &[u8], eyes: &[u8], pictures: &[u8]) -> Option<Model> {
+fn cappy(cap: &[u8], eyes: &[u8], pictures: &[u8], name: &str) -> Option<Model> {
     // where the game hangs the eyes on the cap (InitPartsFixInfoEye)
     let hang = |at: Place| [at[0] * 1.5, at[1] * 1.5 + 15.0, at[2] * 1.5 + 42.0];
-    let mut whole = Model { corners: Vec::new(), triangles: Vec::new(), texture: vec![0; PICTURE.0 * PICTURE.1 * 2] };
+    let mut whole = Model { corners: Vec::new(), triangles: Vec::new(), texture: vec![0; PICTURE.0 * PICTURE.1 * 2], luigi: None };
     let mut add = |(mut corners, triangles): (Vec<Corner>, Vec<[usize; 3]>), place: &dyn Fn(Corner) -> Corner| {
         let first = whole.corners.len();
         corners.iter_mut().for_each(|corner| *corner = place(*corner));
         whole.corners.extend(corners);
         whole.triangles.extend(triangles.into_iter().map(|triangle| triangle.map(|i| i + first)));
     };
-    add(shape(cap, "MarioCap__CapMT")?, &|c| Corner { uv: [c.uv[0] * 0.498 + 0.001, 1.0 - c.uv[1]], ..c });
+    add(shape(cap, &format!("{name}__CapMT")).or_else(|| shape(cap, "MarioCap__CapMT"))?, &|c| Corner { uv: [c.uv[0] * 0.498 + 0.001, 1.0 - c.uv[1]], ..c });
     for name in ["EyeOpenLeft__EyesMT", "EyeOpenRight__EyesMT"] {
         add(shape(eyes, name)?, &|c| Corner { at: hang(c.at), uv: [0.5 + c.uv[0] * 0.25, 1.0 - c.uv[1] * 0.5], ..c });
     }
@@ -508,7 +543,7 @@ fn cappy(cap: &[u8], eyes: &[u8], pictures: &[u8]) -> Option<Model> {
     for name in ["EyePupil__EyePupilLeftMT", "EyePupil__EyePupilRightMT"] {
         add(shape(eyes, name)?, &|c| Corner { at: hang(c.at), uv: [0.75 + around(c.uv[0]) * 0.25, 1.0 - around(c.uv[1]) * 0.5], ..c });
     }
-    let (red, lids, pupil) = (picture(pictures, "MarioCap_alb")?, picture(eyes, "CapManHeroEyes_alb")?, picture(eyes, "CapManHeroEyesEyePupil_alb.0")?);
+    let (red, lids, pupil) = (picture(pictures, &format!("{name}_alb")).or_else(|| picture(pictures, "MarioCap_alb"))?, picture(eyes, "CapManHeroEyes_alb")?, picture(eyes, "CapManHeroEyesEyePupil_alb.0")?);
     const WHITE: [f32; 3] = [246.0; 3];
     for y in 0..PICTURE.1 {
         for x in 0..PICTURE.0 {
@@ -544,6 +579,57 @@ fn cappy(cap: &[u8], eyes: &[u8], pictures: &[u8]) -> Option<Model> {
 }
 
 const BRIGHT: f32 = 1.3;
+
+/// a picture as the 3DS wants it, 565 in tiles
+fn tiled((wide, high): (usize, usize), colour: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
+    let mut out = vec![0; wide * high * 2];
+    for (x, y) in (0..high).flat_map(|y| (0..wide).map(move |x| (x, y))) {
+        let [r, g, b] = colour(x, y).map(|c| c.clamp(0.0, 255.0));
+        let word = ((r / 255.0 * 31.0).round() as u16) << 11 | ((g / 255.0 * 63.0).round() as u16) << 5 | (b / 255.0 * 31.0).round() as u16;
+        let inside = (0..3).map(|bit| (x >> bit & 1) << (2 * bit) | (y >> bit & 1) << (2 * bit + 1)).sum::<usize>();
+        let to = ((y / 8) * (wide / 8) + x / 8) * 64 + inside;
+        out[to * 2..to * 2 + 2].copy_from_slice(&word.to_le_bytes());
+    }
+    out
+}
+
+/// a Power Moon. The picture: its body's, squeezed a little, and a dark strip at the right for the eyes
+fn moon(b: &[u8]) -> Option<Moon> {
+    const BODY: usize = 240;
+    let (mut corners, mut triangles) = shape(b, "Shine__BodyMT")?;
+    corners.iter_mut().for_each(|corner| corner.uv = [corner.uv[0] * BODY as f32 / 256.0, 1.0 - corner.uv[1]]);
+    let first = corners.len();
+    let (eyes, more) = shape(b, "Shine__EyeMT")?;
+    corners.extend(eyes.into_iter().map(|corner| Corner { uv: [0.97, 0.5], ..corner }));
+    triangles.extend(more.into_iter().map(|triangle| triangle.map(|i| i + first)));
+    let body = picture(b, "ShineBody_alb")?;
+    let gold = |x: usize, y: usize| {
+        if x >= BODY {
+            return [12.0; 3];
+        }
+        // its file is grey, each kingdom gives it a colour
+        let c = body.at((x as f32 + 0.5) / BODY as f32, (y as f32 + 0.5) / 256.0, 1.0);
+        let light = 105.0 + (c[0] + c[1] + c[2]) / 3.0 * 0.55;
+        [light * 1.35, light * 1.08, light * 0.2]
+    };
+    let blue = |x: usize, y: usize| {
+        let c = gold(x, y);
+        [c[0] * 0.25, c[0] * 0.55, c[0] * 0.95]
+    };
+    Some(Moon { corners, triangles, pictures: [tiled(MOON_PICTURE, gold), tiled(MOON_PICTURE, blue)], heart: None })
+}
+
+/// a Life-Up Heart
+fn heart(b: &[u8]) -> Option<Moon> {
+    let (mut corners, triangles) = shape(b, "LifeMaxUpItem__BodyMT")?;
+    corners.iter_mut().for_each(|corner| corner.uv[1] = 1.0 - corner.uv[1]);
+    let body = picture(b, "LifeMaxUpItemBody_alb")?;
+    let colour = |x: usize, y: usize| {
+        let c = body.at((x as f32 + 0.5) / 256.0, (y as f32 + 0.5) / 256.0, 1.0);
+        [c[0], c[1], c[2]]
+    };
+    Some(Moon { corners, triangles, pictures: [tiled(MOON_PICTURE, colour), Vec::new()], heart: None })
+}
 
 /// one shape of a model, as it stands before any bone moves
 fn shape(b: &[u8], name: &str) -> Option<(Vec<Corner>, Vec<[usize; 3]>)> {

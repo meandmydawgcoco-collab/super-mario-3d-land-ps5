@@ -64,7 +64,7 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
     log::info!("loaded {}", title.describe());
     let updated = config.update.as_ref().is_some_and(|update| attach_update(&mut title, update));
     if config.romfs_mods {
-        crate::mods::lay(&mut title, config.data_dir.as_deref());
+        crate::mods::lay(&mut title, config.data_dir.as_deref(), config.moons);
     } else {
         log::info!("mods: off for this game, it plays as it shipped");
     }

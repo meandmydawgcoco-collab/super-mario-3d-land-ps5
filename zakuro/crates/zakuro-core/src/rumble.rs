@@ -57,6 +57,14 @@ impl Rumble {
         self.now.take()
     }
 
+    /// something's buried near by, 0 to 1
+    pub(crate) fn knock(&mut self, near: f32) {
+        if self.enabled {
+            let part = |from: f32, to: f32| (from + (to - from) * near) as u8;
+            self.feel(shake(part(0.0, 90.0), part(40.0, 190.0), 70));
+        }
+    }
+
     fn feel(&mut self, shake: Shake) {
         // the stronger one when two come together
         let weight = |shake: Shake| (u32::from(shake.big) + u32::from(shake.small)) * shake.ms;

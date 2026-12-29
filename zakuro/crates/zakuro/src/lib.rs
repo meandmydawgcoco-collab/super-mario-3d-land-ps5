@@ -7,6 +7,7 @@ mod device_gyro;
 mod cli;
 mod gamepad;
 mod gui;
+mod hud;
 mod input;
 mod library;
 mod menus;
@@ -1096,6 +1097,7 @@ impl App {
             find_recompiled: !interpret,
             hardware_renderer: self.options.hardware_rasterizer.unwrap_or(settings.hardware_rasterizer),
             texture_packs: settings.texture_packs,
+            moons: settings.switches.on("odyssey_moons") && settings.odyssey_moves == 2,
             interpolate: settings.frame_interpolation,
             enhancements: settings
                 .enhancements
@@ -1592,14 +1594,14 @@ impl App {
         if !pad_panel::Tab::all(land).contains(&self.pad_panel.tab) {
             self.pad_panel.tab = pad_panel::Tab::default();
         }
-        self.menus.odyssey = land.then_some((self.settings.odyssey_moves.min(2), [self.settings.free_camera.min(2), self.settings.boss_camera.min(2)], [self.settings.odyssey_cappy, self.settings.odyssey_pipes, self.settings.odyssey_sounds, self.settings.odyssey_every_powerup, self.settings.cappy_collects]));
+        self.menus.odyssey = land.then_some((self.settings.odyssey_moves.min(2), [self.settings.free_camera.min(2), self.settings.boss_camera.min(2)], self.settings.switches.clone()));
         let Some(game) = self.game.as_mut().filter(|_| land) else { return };
         let moves = [Moves::Game, Moves::Style, Moves::Files][usize::from(self.settings.odyssey_moves.min(2))];
         if let Err(error) = zakuro_core::odyssey::set(&mut game.system, moves, self.settings.odyssey_files.as_deref()) {
             log::warn!("odyssey: {error}");
             self.menus.toast = Some((format!("Odyssey's own looks are off: {error}"), Instant::now()));
         }
-        game.system.odyssey.extras = zakuro_core::odyssey::Extras { cappy: self.settings.odyssey_cappy, pipes: self.settings.odyssey_pipes, sounds: self.settings.odyssey_sounds, suits: self.settings.odyssey_every_powerup, collects: self.settings.cappy_collects };
+        self.settings.switches.apply(&mut game.system);
         game.system.freecam.mode = [Mode::Off, Mode::Free, Mode::Behind][usize::from(self.settings.free_camera.min(2))];
         game.system.freecam.boss = [Boss::Same, Boss::Above, Boss::Own][usize::from(self.settings.boss_camera.min(2))];
     }
@@ -1862,7 +1864,8 @@ impl App {
                 }
             }
             Action::Odyssey(moves, camera, extras) => {
-                [self.settings.odyssey_cappy, self.settings.odyssey_pipes, self.settings.odyssey_sounds, self.settings.odyssey_every_powerup, self.settings.cappy_collects] = extras;
+                self.settings.switches = extras;
+                self.settings.keep_switches();
                 (self.settings.odyssey_moves, [self.settings.free_camera, self.settings.boss_camera]) = (moves, camera);
                 self.apply_settings();
             }
@@ -2179,18 +2182,19 @@ impl App {
             self.talking = false;
         }
         if zakuro_core::odyssey::fits(&game.system) {
-            if game.frame % 6 == 0 {
+            if game.frame % 6 == 0 && !game.system.snapshot.busy() {
                 self.land_place = Some(land::place(&game.system.read_screen(zakuro_common::Screen::Bottom)));
             }
             self.land_cheats.frame(&mut game.system, self.land_place);
             zakuro_core::backstage::run(&mut game.system, self.land_place == Some(land::Place::Map));
+            game.system.snapshot.level = matches!(self.land_place, Some(land::Place::Level { .. }));
             game.system.rumble.enabled = self.settings.vibration;
             zakuro_core::rumble::run(&mut game.system);
             if let Some(shake) = game.system.rumble.take() {
                 self.gamepads.shake(shake);
             }
         }
-        if self.active.smart_layout && game.frame % 6 == 0 {
+        if self.active.smart_layout && game.frame % 6 == 0 && !game.system.snapshot.busy() {
             let modules: Vec<String> = game.system.cro.modules.iter().map(|module| module.name.clone()).collect();
             let modules: Vec<&str> = modules.iter().map(String::as_str).collect();
             let (top, bottom) = (game.system.read_screen(zakuro_common::Screen::Top), game.system.read_screen(zakuro_common::Screen::Bottom));
@@ -2484,17 +2488,20 @@ impl App {
                 Row::new("Vibration", on(self.settings.vibration), "Shakes when Mario gets hurt, lands hard, rolls or jumps on an enemy, at the checkpoint and the goal, and when Bowser stomps or breathes fire."),
             ],
             Tab::Odyssey if !self.land() => Vec::new(),
-            Tab::Odyssey => vec![
-                Row::new("Mario moves like in Odyssey (beta)", Some(pad_panel::MOVES[usize::from(self.settings.odyssey_moves.min(2))].to_owned()), "X or Y throws Cappy, hold it to keep him out and jump on him. LB then X dives in the air and rolls on the run. Turn the stick around to spin."),
-                Row::new("Your Odyssey files", Some(self.settings.odyssey_files.as_ref().map_or_else(|| "none picked".to_owned(), |folder| folder.display().to_string())), "From your own copy: the folder with ObjectData in it. Gives Mario his Odyssey animations and the real Cappy."),
-                Row::new("Camera", Some(pad_panel::CAMERAS[usize::from(self.settings.free_camera.min(2))].to_owned()), "Free and Behind Mario turn with the right stick. Some places keep the game's own camera."),
-                Row::new("Cappy", on(self.settings.odyssey_cappy), "With the Odyssey moves on. Off keeps the cap on Mario's head, all the other moves stay."),
-                Row::new("Quicker pipes", on(self.settings.odyssey_pipes), "Rolling or ground pounding into a pipe goes straight in, like in Odyssey."),
-                Row::new("Odyssey sounds", on(self.settings.odyssey_sounds), if self.settings.odyssey_moves == 2 { "Mario's moves and Cappy sound like in Odyssey. Needs SoundData next to ObjectData in your files." } else { "Needs your Odyssey files, with SoundData next to ObjectData." }),
-                Row::new("Cappy with every power-up", on(self.settings.odyssey_every_powerup), "Cappy also goes with fire, Tanooki, boomerang and the rest. While Mario has one of those, X throws Cappy and Y stays the power-up's."),
-                Row::new("Cappy collects", on(self.settings.cappy_collects), "On, Cappy brings back the coins, Star Medals and items he flies through. Off, only Mario collects them. Blocks and enemies he hits either way."),
-                Row::new("Camera with bosses", Some(pad_panel::BOSS_CAMERAS[usize::from(self.settings.boss_camera.min(2))].to_owned()), "Where Mario fights Boom Boom, Pom Pom or Bowser. From above shows all around him, also with the camera on The game's own."),
-            ],
+            Tab::Odyssey => {
+                use zakuro_core::switches::{self, Item};
+                let (open, real) = (self.settings.extras_open, self.settings.odyssey_moves == 2);
+                switches::items(open, true)
+                    .into_iter()
+                    .map(|item| match item {
+                        Item::Moves => Row::new("Mario moves like in Odyssey (beta)", Some(pad_panel::MOVES[usize::from(self.settings.odyssey_moves.min(2))].to_owned()), "X or Y throws Cappy, hold it to keep him out and jump on him. LB then X dives in the air and rolls on the run. Turn the stick around to spin."),
+                        Item::Files => Row::new("Your Odyssey files", Some(self.settings.odyssey_files.as_ref().map_or_else(|| "none picked".to_owned(), |folder| folder.display().to_string())), "From your own copy: the folder with ObjectData in it. Gives Mario his Odyssey animations and the real Cappy."),
+                        Item::Camera => Row::new("Camera", Some(pad_panel::CAMERAS[usize::from(self.settings.free_camera.min(2))].to_owned()), "Free and Behind Mario turn with the right stick. Some places keep the game's own camera."),
+                        Item::Bosses => Row::new("Camera with bosses", Some(pad_panel::BOSS_CAMERAS[usize::from(self.settings.boss_camera.min(2))].to_owned()), "Where Mario fights Boom Boom, Pom Pom or Bowser. From above shows all around him, also with the camera on The game's own."),
+                        item => item.line(&self.settings.switches, open, real).map(|(label, value, note)| Row::new(label, Some(value), note)).unwrap_or_default(),
+                    })
+                    .collect()
+            }
             Tab::TestSpots => {
                 let id = self.program_id().unwrap_or(0);
                 let spots = pad_panel::test_spots(id);
@@ -2635,39 +2642,32 @@ impl App {
                     self.pad_panel.open = false;
                 }
             }
-            Tab::Odyssey => match row {
-                0 | 2 => {
-                    let now = if row == 0 { &mut self.settings.odyssey_moves } else { &mut self.settings.free_camera };
-                    *now = cycle(usize::from(*now), 3) as u8;
-                    self.apply_settings();
+            Tab::Odyssey => {
+                use zakuro_core::switches::{self, Item};
+                let Some(&item) = switches::items(self.settings.extras_open, true).get(row) else { return };
+                match item {
+                    Item::Moves => self.settings.odyssey_moves = cycle(usize::from(self.settings.odyssey_moves), 3) as u8,
+                    Item::Camera => self.settings.free_camera = cycle(usize::from(self.settings.free_camera), 3) as u8,
+                    Item::Bosses => self.settings.boss_camera = cycle(usize::from(self.settings.boss_camera), 3) as u8,
+                    Item::Files => {
+                        if step == 0 {
+                            self.choose_odyssey_files();
+                        }
+                        return;
+                    }
+                    Item::Group(group) => {
+                        self.settings.extras_open ^= 1 << group;
+                        self.settings.save();
+                        return;
+                    }
+                    Item::Switch(which) => {
+                        let on = self.settings.switches.at(which);
+                        self.settings.switches.set(which, !on);
+                        self.settings.keep_switches();
+                    }
                 }
-                1 if step == 0 => self.choose_odyssey_files(),
-                3 => {
-                    self.settings.odyssey_cappy = !self.settings.odyssey_cappy;
-                    self.apply_settings();
-                }
-                4 => {
-                    self.settings.odyssey_pipes = !self.settings.odyssey_pipes;
-                    self.apply_settings();
-                }
-                5 => {
-                    self.settings.odyssey_sounds = !self.settings.odyssey_sounds;
-                    self.apply_settings();
-                }
-                6 => {
-                    self.settings.odyssey_every_powerup = !self.settings.odyssey_every_powerup;
-                    self.apply_settings();
-                }
-                7 => {
-                    self.settings.cappy_collects = !self.settings.cappy_collects;
-                    self.apply_settings();
-                }
-                8 => {
-                    self.settings.boss_camera = cycle(usize::from(self.settings.boss_camera), 3) as u8;
-                    self.apply_settings();
-                }
-                _ => {}
-            },
+                self.apply_settings();
+            }
             Tab::TestSpots => {
                 if step != 0 {
                     return;
@@ -2743,6 +2743,9 @@ impl App {
             .map(ago);
         let program_id = self.program_id();
         let panel = self.panel_shown();
+        let level = self.game.as_ref().filter(|_| matches!(self.land_place, Some(land::Place::Level { .. })));
+        let shown = level.map(|game| game.system.shown());
+        let shape = (self.view().map_or_else(|| self.screens(), |view| view.layout), self.shown_orientation().screen_orientation(), self.shown_top_width());
         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
         let show_fps = self.settings.show_fps;
         let game = self.game.as_ref().map(|game| (game.name.clone(), game.fps, game.system.recompiled.is_some()));
@@ -2761,10 +2764,17 @@ impl App {
             game.system.cheats.iter().map(|cheat| (cheat.name.clone(), cheat.enabled, cheat.notes.join("\n"), cheat.builtin)).collect::<Vec<_>>()
         });
         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
+        let top = {
+            let size = window.inner_size();
+            hud::top_screen(size.width, size.height, window.scale_factor() as f32, shape.0, shape.1, shape.2)
+        };
         let pad_panel = &self.pad_panel;
         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
         let mut actions = Vec::new();
         let overlay = gui.frame(window, |ui| {
+            if let (Some(top), Some(shown)) = (top, &shown) {
+                hud::all(ui.ctx(), top, shown, shape.0);
+            }
             match &game {
                 Some((name, fps, recompiled)) => {
                     actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*fps), *recompiled, fast, jobs, waiting.len(), saved.as_deref()));

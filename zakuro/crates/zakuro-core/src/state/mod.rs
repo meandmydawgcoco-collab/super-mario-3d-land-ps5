@@ -126,6 +126,7 @@ impl System {
                 .map(|cheat| (cheat.name.clone(), cheat.overwrote.clone()))
                 .chain(words_as(ODYSSEY, crate::odyssey::words(self)))
                 .chain(words_as(ROOMS, self.rooms.words()))
+                .chain(words_as(MAP, self.minimap.words()))
                 .collect(),
         };
         let saved = SavedRef {
@@ -236,10 +237,15 @@ impl System {
             let bytes: Vec<u8> = overwrote.remove(name).map_or_else(Vec::new, |bytes| bytes.values().map(|byte| byte.original).collect());
             bytes.chunks_exact(4).map(|word| u32::from_le_bytes([word[0], word[1], word[2], word[3]])).collect()
         };
-        let (moves, rooms) = (words(ODYSSEY), words(ROOMS));
+        let (moves, rooms, map) = (words(ODYSSEY), words(ROOMS), words(MAP));
         crate::odyssey::from_words(self, &moves);
         // and a map that leads somewhere else knows how it was
         self.rooms = crate::rooms::Rooms::from_words(&rooms);
+        self.moons.loaded();
+        self.gates.loaded();
+        self.timer.loaded();
+        self.snapshot.loaded();
+        self.minimap.loaded(&map);
         for cheat in self.cheats.iter_mut().filter(|cheat| cheat.builtin) {
             cheat.overwrote = overwrote.remove(&cheat.name).unwrap_or_default();
         }
@@ -255,6 +261,7 @@ impl System {
 /// the words of Odyssey's moves, among the enhancements so states from before them still load
 const ODYSSEY: &str = "Odyssey's moves";
 const ROOMS: &str = "The map's rooms";
+const MAP: &str = "The level on the map";
 
 fn words_as(name: &str, words: Vec<u32>) -> Option<(String, BTreeMap<u32, Overwrote>)> {
     let bytes = words.iter().flat_map(|word| word.to_le_bytes()).zip(0..).map(|(byte, at)| (at, Overwrote { original: byte, wrote: 0 })).collect();

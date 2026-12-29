@@ -11,6 +11,8 @@ mod smart_layout;
 mod pad_panel;
 mod land;
 mod menu;
+#[path = "../../zakuro/src/hud.rs"]
+mod hud;
 mod settings;
 #[cfg(test)]
 mod pc_test;
@@ -42,6 +44,7 @@ use zakuro_core::freecam::{Boss, Mode};
 use zakuro_core::odyssey::{self, Moves};
 use zakuro_core::ps5::{app, button, set_app, Effects, Extras, APP_ROWS};
 use zakuro_core::services::hid::{InputState, PadState};
+use zakuro_core::switches::{self, Item, Switches};
 use zakuro_core::System;
 use zakuro_gpu::{Overlay, ScreenLayout, ScreenOrientation};
 
@@ -79,7 +82,7 @@ const LAND_EU: u64 = 0x0004_0000_0005_3F00;
 const SPEEDS: [u32; 3] = [1, 2, 4];
 
 /// the Display tab's settings, kept in <data>/mario-3d-land-ps5.txt, the desktop app's per-game ones
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Display {
     smart: bool,
     layout: u8,
@@ -97,21 +100,18 @@ struct Display {
     free_camera: u8,
     /// and in the bosses' rooms: 0 the same, 1 from above, 2 the game's own
     boss_camera: u8,
-    /// w/ those moves: Cappy, quicker pipes and Odyssey's sounds
-    cappy: bool,
-    pipes: bool,
-    sounds: bool,
-    /// Cappy goes w/ every power-up
-    suits: bool,
-    /// Cappy picks up coins and items
-    collects: bool,
+    /// everything else for the game, see zakuro_core::switches, and the groups of its menu that are open
+    switches: Switches,
+    open: u8,
     /// L1 and L2 in each other's place, R1 and R2 too
     swap: bool,
+    /// the controller's motors, off until the player turns them on
+    vibration: bool,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Display { smart: true, layout: 0, shape: 1, wide_3d: true, always_run: false, camera: 1, item_button: true, moves: 0, free_camera: 0, boss_camera: 0, cappy: true, pipes: false, sounds: false, suits: false, collects: true, swap: false }
+        Display { smart: true, layout: 0, shape: 1, wide_3d: true, always_run: false, camera: 1, item_button: true, moves: 0, free_camera: 0, boss_camera: 0, switches: Switches::default(), open: 1, swap: false, vibration: false }
     }
 }
 
@@ -135,18 +135,16 @@ impl Display {
             moves: get("odyssey_moves").unwrap_or(default.moves).min(2),
             free_camera: get("free_camera").unwrap_or(default.free_camera).min(2),
             boss_camera: get("boss_camera").unwrap_or(default.boss_camera).min(2),
-            cappy: get("odyssey_cappy").map_or(default.cappy, |value| value != 0),
-            pipes: get("odyssey_pipes").map_or(default.pipes, |value| value != 0),
-            sounds: get("odyssey_sounds").map_or(default.sounds, |value| value != 0),
-            suits: get("odyssey_every_powerup").map_or(default.suits, |value| value != 0),
-            collects: get("cappy_collects").map_or(default.collects, |value| value != 0),
+            switches: Switches::load(|key| get(key).map(|value| value != 0)),
+            open: get("extras_open").unwrap_or(default.open),
             swap: get("swap_shoulders").map_or(default.swap, |value| value != 0),
+            vibration: get("vibration").map_or(default.vibration, |value| value != 0),
         }
     }
 
     fn save(&self, data_dir: &Path) {
-        let text = format!(
-            "smart_layout = {}\nlayout = {}\ntop_shape = {}\nwidescreen_3d = {}\nalways_run = {}\ncamera_stick = {}\nitem_button = {}\nodyssey_moves = {}\nfree_camera = {}\nboss_camera = {}\nodyssey_cappy = {}\nodyssey_pipes = {}\nodyssey_sounds = {}\nodyssey_every_powerup = {}\ncappy_collects = {}\nswap_shoulders = {}\n",
+        let mut text = format!(
+            "smart_layout = {}\nlayout = {}\ntop_shape = {}\nwidescreen_3d = {}\nalways_run = {}\ncamera_stick = {}\nitem_button = {}\nodyssey_moves = {}\nfree_camera = {}\nboss_camera = {}\nextras_open = {}\nswap_shoulders = {}\nvibration = {}\n",
             u8::from(self.smart),
             self.layout,
             self.shape,
@@ -157,13 +155,13 @@ impl Display {
             self.moves,
             self.free_camera,
             self.boss_camera,
-            u8::from(self.cappy),
-            u8::from(self.pipes),
-            u8::from(self.sounds),
-            u8::from(self.suits),
-            u8::from(self.collects),
-            u8::from(self.swap)
+            self.open,
+            u8::from(self.swap),
+            u8::from(self.vibration)
         );
+        for (key, on) in self.switches.all() {
+            text += &format!("{key} = {}\n", u8::from(on));
+        }
         if let Err(error) = std::fs::write(Display::file(data_dir), text) {
             log::warn!("the display settings weren't saved: {error}");
         }
@@ -370,6 +368,7 @@ impl Extras for Land {
     }
 
     fn view(&mut self) -> Option<(ScreenLayout, ScreenOrientation, f32)> {
+        self.menu.view = self.view.or(self.menu.view);
         self.view.take()
     }
 
@@ -394,7 +393,7 @@ impl Extras for Land {
             }
             log::info!("test: shot {n} at frame {frame}, {}", self.whereabouts());
         }
-        if frame % 6 == 0 {
+        if frame % 6 == 0 && !system.snapshot.busy() {
             let place = land::place(&system.read_screen(zakuro_common::Screen::Bottom));
             self.place = Some(place);
             if self.display.smart {
@@ -409,6 +408,7 @@ impl Extras for Land {
             self.plain_layout();
         }
         self.cheats.frame(system, self.place);
+        system.snapshot.level = matches!(self.place, Some(land::Place::Level { .. }));
         backstage::run(system, self.place == Some(land::Place::Map));
         if option_env!("ZAKURO_TEST_AUTOPLAY").is_some() {
             let now = Instant::now();
@@ -431,9 +431,16 @@ impl Extras for Land {
             self.fps_count = 0;
             self.fps_since = Some(Instant::now());
         }
+        let level = matches!(self.place, Some(land::Place::Level { .. }));
+        self.menu.shown = if level { system.shown() } else { Default::default() };
         if self.menu.open {
             self.menu.rows = self.rows(system, self.menu.tab);
             self.menu.place = self.whereabouts();
+        }
+        system.rumble.enabled = self.display.vibration;
+        zakuro_core::rumble::run(system);
+        if let Some(shake) = system.rumble.take().filter(|_| !self.menu.open) {
+            effects.rumble = Some((shake.big, shake.small, shake.ms));
         }
         // the light bar: Mario's red
         effects.light = Some([230, 20, 10]);
@@ -456,7 +463,7 @@ impl Land {
                 format!("Your Odyssey files aren't there, so it runs without them. Put these from your own copy into {}: {}.", folder.map_or_else(String::new, |folder| folder.display().to_string()), zakuro_core::smo::FILES.map(|name| format!("{name}.szs")).join(", "))
             }
         };
-        system.odyssey.extras = odyssey::Extras { cappy: self.display.cappy, pipes: self.display.pipes, sounds: self.display.sounds, suits: self.display.suits, collects: self.display.collects };
+        self.display.switches.apply(system);
         system.freecam.mode = [Mode::Off, Mode::Free, Mode::Behind][usize::from(self.display.free_camera).min(2)];
         system.freecam.boss = [Boss::Same, Boss::Above, Boss::Own][usize::from(self.display.boss_camera).min(2)];
         if !odyssey::fits(system) {
@@ -577,18 +584,21 @@ impl Land {
                 Row::new("Right stick turns the camera", Some(["Off", "On", "On, inverted"][usize::from(self.display.camera).min(2)].to_owned()), "The 3DS game only had the D-pad for this. The D-pad still works."),
                 Row::new("L2 and R2 use the spare item", on(self.display.item_button), "Instead of touching it. The touchpad works too."),
                 Row::new("Swap L1/R1 and L2/R2", on(self.display.swap), "L2 and R2 crouch, L1 and R1 use the spare item. In the menu nothing changes."),
+                Row::new("Vibration (test)", on(self.display.vibration), "New and not tried on many controllers yet: save first, and turn it off if anything acts up. Shakes for hits, hard landings, enemies, the checkpoint, the goal, Bowser and buried moons."),
             ],
             menu::ODYSSEY if !odyssey::fits(system) => Vec::new(),
-            menu::ODYSSEY => vec![
-                Row::new("Mario moves like in Odyssey (beta)", Some(["Off", "Simple", "Real Odyssey"][usize::from(self.display.moves).min(2)].to_owned()), &self.odyssey_note),
-                Row::new("Camera", Some(["The game's own", "Free", "Behind Mario"][usize::from(self.display.free_camera).min(2)].to_owned()), "Free and Behind Mario turn with the right stick in any direction. Some places keep the game's own camera."),
-                Row::new("Cappy", Some(if self.display.cappy { "On" } else { "Off" }.to_owned()), "With the Odyssey moves on. Off keeps the cap on Mario's head, all the other moves stay."),
-                Row::new("Quicker pipes", Some(if self.display.pipes { "On" } else { "Off" }.to_owned()), "Rolling or ground pounding into a pipe goes straight in, like in Odyssey."),
-                Row::new("Odyssey sounds", Some(if self.display.sounds { "On" } else { "Off" }.to_owned()), if self.display.moves == 2 { "Mario's moves and Cappy sound like in Odyssey. Needs SoundData in your Odyssey files." } else { "Only plays with the moves on Real Odyssey." }),
-                Row::new("Cappy with every power-up", on(self.display.suits), "Cappy also goes with fire, Tanooki, boomerang and the rest. While Mario has one of those, Triangle throws Cappy and Square stays the power-up's."),
-                Row::new("Cappy collects", on(self.display.collects), "On, Cappy brings back the coins, Star Medals and items he flies through. Off, only Mario collects them. Blocks and enemies he hits either way."),
-                Row::new("Camera with bosses", Some(["Same as everywhere", "From above", "The game's own"][usize::from(self.display.boss_camera).min(2)].to_owned()), "Where Mario fights Boom Boom, Pom Pom or Bowser. From above shows all around him, also with the camera on The game's own."),
-            ],
+            menu::ODYSSEY => switches::items(self.display.open, false)
+                .into_iter()
+                .map(|item| match item {
+                    Item::Moves => Row::new("Mario moves like in Odyssey (beta)", Some(["Off", "Simple", "Real Odyssey"][usize::from(self.display.moves).min(2)].to_owned()), &self.odyssey_note),
+                    Item::Camera => Row::new("Camera", Some(["The game's own", "Free", "Behind Mario"][usize::from(self.display.free_camera).min(2)].to_owned()), "Free and Behind Mario turn with the right stick in any direction. Some places keep the game's own camera."),
+                    Item::Bosses => Row::new("Camera with bosses", Some(["Same as everywhere", "From above", "The game's own"][usize::from(self.display.boss_camera).min(2)].to_owned()), "Where Mario fights Boom Boom, Pom Pom or Bowser. From above shows all around him, also with the camera on The game's own."),
+                    item => {
+                        let (label, value, note) = item.line(&self.display.switches, self.display.open, self.display.moves == 2).unwrap_or_default();
+                        Row::new(label, Some(value), &note)
+                    }
+                })
+                .collect(),
             menu::SAVE_STATES => {
                 let mut rows = vec![Row::new("Save here", Some(format!("slot {}", self.slot)), "Left and right pick the slot, the confirm button saves.")];
                 for slot in 1..=9u8 {
@@ -665,6 +675,7 @@ impl Land {
                     1 => self.display.camera = cycle(usize::from(self.display.camera), 3) as u8,
                     2 => self.display.item_button = !self.display.item_button,
                     3 => self.display.swap = !self.display.swap,
+                    4 => self.display.vibration = !self.display.vibration,
                     _ => return,
                 }
                 if let Some(data_dir) = &self.data_dir {
@@ -672,15 +683,15 @@ impl Land {
                 }
             }
             menu::ODYSSEY => {
-                match row {
-                    0 => self.display.moves = cycle(usize::from(self.display.moves), 3) as u8,
-                    1 => self.display.free_camera = cycle(usize::from(self.display.free_camera), 3) as u8,
-                    2 => self.display.cappy = !self.display.cappy,
-                    3 => self.display.pipes = !self.display.pipes,
-                    4 => self.display.sounds = !self.display.sounds,
-                    5 => self.display.suits = !self.display.suits,
-                    6 => self.display.collects = !self.display.collects,
-                    7 => self.display.boss_camera = cycle(usize::from(self.display.boss_camera), 3) as u8,
+                match switches::items(self.display.open, false).get(row) {
+                    Some(Item::Moves) => self.display.moves = cycle(usize::from(self.display.moves), 3) as u8,
+                    Some(Item::Camera) => self.display.free_camera = cycle(usize::from(self.display.free_camera), 3) as u8,
+                    Some(Item::Bosses) => self.display.boss_camera = cycle(usize::from(self.display.boss_camera), 3) as u8,
+                    Some(&Item::Group(group)) => self.display.open ^= 1 << group,
+                    Some(&Item::Switch(which)) => {
+                        let on = self.display.switches.at(which);
+                        self.display.switches.set(which, !on);
+                    }
                     _ => return,
                 }
                 self.odyssey(system);

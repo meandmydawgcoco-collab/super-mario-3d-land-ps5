@@ -12,7 +12,7 @@ pub const REG_TABLE_DATA_END: usize = 0x0EF;
 /// entries in the table
 pub const ENTRIES: usize = 128;
 /// the mode that mixes the fog in, the other one (7) is gas
-const MODE_FOG: u32 = 5;
+pub(crate) const MODE_FOG: u32 = 5;
 
 /// the table, each entry the fog's factor at it and the step to the next
 pub struct Table {
@@ -53,6 +53,21 @@ impl Table {
         self.generation += (slot.map(f32::to_bits) != entry.map(f32::to_bits)) as u64;
         *slot = entry;
         registers[REG_TABLE_INDEX] = index.wrapping_add(1);
+    }
+
+    /// another one's, w/ less of every colour left
+    pub(crate) fn darken(&mut self, from: &Table, left: f32) {
+        for (own, entry) in self.entries.iter_mut().zip(from.entries.iter()) {
+            *own = entry.map(|v| v * left);
+        }
+        // never the same number as the game's table has
+        self.generation = from.generation | 1 << 62;
+    }
+
+    /// the same everywhere
+    pub(crate) fn flat(&mut self, left: f32) {
+        self.entries.fill([left, 0.0]);
+        self.generation = 1 << 63;
     }
 
     pub(crate) fn entries(&self) -> &[[f32; 2]; ENTRIES] {

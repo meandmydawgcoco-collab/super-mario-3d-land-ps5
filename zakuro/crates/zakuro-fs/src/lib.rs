@@ -316,10 +316,15 @@ impl Title {
 
     /// lays the mod in dir over the RomFS, returns what it changed if it changed anything
     pub fn lay_mods(&mut self, dir: &Path) -> Result<Option<layered::Changes>, FsError> {
+        self.lay_all(&[dir])
+    }
+
+    /// lays the mods in several dirs over the RomFS, each over the ones before it
+    pub fn lay_all(&mut self, dirs: &[&Path]) -> Result<Option<layered::Changes>, FsError> {
         let Some(romfs) = &self.romfs else {
             return Ok(None);
         };
-        let layered = layered::Layered::new(romfs, self.image.data(), dir)?;
+        let layered = layered::Layered::of(romfs, self.image.data(), dirs)?;
         let changes = layered.as_ref().map(|layered| layered.changes);
         self.layered = layered.map(std::sync::Arc::new);
         Ok(changes)
