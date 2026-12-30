@@ -17,6 +17,12 @@ pub enum Way {
     Shoots,
     /// anywhere in the water
     Swims,
+    /// gets about in hops, and throws what it has
+    Hops,
+    /// on a chain: pulls back and dashes
+    Lunges,
+    /// through lava, and out of it in leaps
+    Leaps,
 }
 
 /// one kind of creature: its class in the game, what its animations are called and how it gets about
@@ -38,7 +44,7 @@ pub struct Kind {
     land: &'static str,
 }
 
-const KINDS: [Kind; 10] = [
+const KINDS: [Kind; 14] = [
     Kind { class: 0x003D_2CE8, name: "Goomba", head: 124.0, high: 100.0, pace: 15.0, way: Way::Walks, wait: "Wait", walk: "Walk", run: "Run", rise: "JumpStart", fall: "FallLoop", land: "Land" },
     Kind { class: 0x003C_49E0, name: "Tail Goomba", head: 124.0, high: 100.0, pace: 15.0, way: Way::Walks, wait: "Walk", walk: "Walk", run: "Walk", rise: "Jump", fall: "JumpWait", land: "Land" },
     Kind { class: BIG, name: "Giant Tail Goomba", head: 365.0, high: 0.0, pace: 15.0, way: Way::Walks, wait: "Walk", walk: "Walk", run: "Walk", rise: "Jump", fall: "JumpWait", land: "Land" },
@@ -49,7 +55,41 @@ const KINDS: [Kind; 10] = [
     Kind { class: 0x003D_4200, name: "Cheep Cheep", head: 132.0, high: 0.0, pace: 20.0, way: Way::Swims, wait: "SwimWait", walk: "SwimWait", run: "SwimWait", rise: "SwimWait", fall: "SwimWait", land: "SwimWait" },
     Kind { class: 0x003C_C998, name: "Cheep Cheep", head: 132.0, high: 0.0, pace: 20.0, way: Way::Swims, wait: "SwimWait", walk: "SwimWait", run: "SwimWait", rise: "SwimWait", fall: "SwimWait", land: "SwimWait" },
     Kind { class: 0x003C_FD1C, name: "Cheep Cheep", head: 132.0, high: 0.0, pace: 20.0, way: Way::Swims, wait: "SwimWait", walk: "SwimWait", run: "SwimWait", rise: "SwimWait", fall: "SwimWait", land: "SwimWait" },
+    Kind { class: 0x003C_47D0, name: "Hammer Bro", head: 215.0, high: 0.0, pace: 13.0, way: Way::Hops, wait: "Wait", walk: "Wait", run: "Wait", rise: "JumpStart", fall: "Jump", land: "JumpEnd" },
+    Kind { class: 0x003C_7BA8, name: "Boomerang Bro", head: 215.0, high: 0.0, pace: 13.0, way: Way::Hops, wait: "Wait", walk: "Wait", run: "Wait", rise: "JumpStart", fall: "Jump", land: "JumpEnd" },
+    Kind { class: 0x003D_3148, name: "Chain Chomp", head: 118.0, high: 0.0, pace: 8.0, way: Way::Lunges, wait: "Wait", walk: "Wait", run: "Wait", rise: "Wait", fall: "Wait", land: "Wait" },
+    Kind { class: 0x003D_27E4, name: "Lava Bubble", head: 105.0, high: 0.0, pace: 15.0, way: Way::Leaps, wait: "WaitUp", walk: "WaitUp", run: "WaitUp", rise: "WaitUp", fall: "WaitDown", land: "WaitUp" },
 ];
+
+/// what a chain is made of, how far it lets a Chain Chomp go, and where in it that is what it's tied to
+const LINK: u32 = 0x003C_B48C;
+pub const CHAIN: f32 = 620.0;
+const STAKE: u32 = 0x6C;
+/// steps it pulls back, and the dash after that, and until the next one
+pub const PULLS: u32 = 14;
+pub const DASHES: u32 = 32;
+const RESTS: u32 = 46;
+/// where a Lava Bubble came from, and how far over that it swims
+const LAVA: u32 = 0x74;
+const FLOATS: f32 = 90.0;
+
+/// what those that hop throw: their classes, from each to whose it is, and where Mario was when it was thrown
+const WEAPONS: [u32; 2] = [0x003C_BBE4, 0x003D_019C];
+const WHOSE: u32 = 0x64;
+const AIMED: u32 = 0x84;
+/// in the table of a weapon's functions: into the hand, and thrown
+const TAKES: u32 = 3 * 4;
+const THROWS: u32 = 25 * 4;
+/// the game's own messages for being hit by Mario's boomerang, from sensor to sensor: for what falls over, and for blocks and the like
+const HITS: [u32; 2] = [0x001E_6690, 0x001E_7258];
+/// steps from one throw to the next, and until it leaves the hand
+const PAUSE: u32 = 26;
+const SWING: u32 = 7;
+/// how fast a boomerang flies, and what one does that's in the hand again
+const QUICK: f32 = 24.0;
+const HELD: [u32; 2] = [0x003F_2FEC, 0x003F_2F88];
+/// Mario himself, his body and hands, shadows and Cappy: none to hit
+const NONE_TO_HIT: [u32; 6] = [0x003C_6828, 0x003C_6A14, 0x003D_64F8, 0x003D_6C48, 0x003C_C900, 0x003C_B000];
 
 /// the giant one is no class of its own: the level calls it KuriboTailBig, a Tail Goomba w/ another model
 const BIG: u32 = 1;
@@ -125,6 +165,18 @@ pub struct Capture {
     pub hidden: Vec<u32>,
     /// let go of: steps left until it's itself again
     dazed: Vec<(One, u32)>,
+    /// what it throws, which of them are on their way and for how long, and whom they've hit
+    weapons: Vec<u32>,
+    thrown: Vec<(u32, u32)>,
+    struck: Vec<u32>,
+    hand: Option<u32>,
+    swung: u32,
+    /// a Chain Chomp's: what it's tied to, the links between, steps since it began to pull
+    pub stake: V,
+    links: Vec<u32>,
+    pub dash: u32,
+    /// a Lava Bubble's: steps on dry land
+    pub ashore: u32,
 }
 
 impl Capture {
@@ -154,14 +206,17 @@ impl Capture {
             }
             let Some(at) = crate::pipes::place(system, actor) else { continue };
             let far = (at[0] - cappy[0]).hypot(at[2] - cappy[2]);
-            if far > COMES || (at[1] + 45.0 - cappy[1]).abs() > 200.0 || pointer(system, actor + NERVES).is_none_or(|nerves| GONE.contains(&now(system, nerves))) {
+            // the brothers are tall, and in the air half of the time
+            let tall = kind_of(system, actor).is_some_and(|kind| matches!(KINDS[kind].way, Way::Hops | Way::Leaps));
+            let (middle, sees) = if tall { (100.0, 420.0) } else { (45.0, 200.0) };
+            if far > COMES || (at[1] + middle - cappy[1]).abs() > sees || pointer(system, actor + NERVES).is_none_or(|nerves| GONE.contains(&now(system, nerves))) {
                 continue;
             }
             if !self.off.iter().any(|(_, owner)| *owner == actor) {
                 crate::odyssey::pass_through(system, &mut self.off, actor);
             }
             let wide = kind_of(system, actor).map_or(0.0, |kind| KINDS[kind].head * 0.5 - 60.0).max(0.0);
-            if far < REACH + wide && (at[1] + 45.0 - cappy[1]).abs() < 130.0 + wide && best.is_none_or(|(nearest, ..)| far < nearest) {
+            if far < REACH + wide && (at[1] + middle - cappy[1]).abs() < 130.0 + wide && best.is_none_or(|(nearest, ..)| far < nearest) {
                 best = Some((far, actor, at));
             }
         }
@@ -190,6 +245,26 @@ impl Capture {
         let far = away.0.hypot(away.1).max(0.01);
         self.front = (away.0 / far, away.1 / far);
         self.all = vec![one];
+        (self.thrown, self.struck, self.hand, self.swung) = (Vec::new(), Vec::new(), None, 99);
+        let spot = |system: &mut System, at: u32| [0, 4, 8].map(|i| f32::from_bits(system.memory.read32(actor + at + i)));
+        (self.dash, self.ashore, self.links) = (99, 0, Vec::new());
+        match self.kind().way {
+            Way::Lunges => {
+                let stake = spot(system, STAKE);
+                self.stake = stake;
+                let away = |system: &mut System, one: u32| crate::pipes::place(system, one).map_or(f32::MAX, |to| (to[0] - stake[0]).hypot(to[2] - stake[2]));
+                let mut links: Vec<_> = crate::pipes::actors(system).into_iter().filter_map(|one| (system.memory.read32(one) == LINK).then(|| (away(system, one), one))).filter(|(far, _)| *far < CHAIN + 100.0).collect();
+                links.sort_by(|a, b| a.0.total_cmp(&b.0));
+                links.truncate(5);
+                self.links = links.into_iter().map(|(_, one)| one).collect();
+            }
+            Way::Leaps => self.level = spot(system, LAVA)[1] + FLOATS,
+            _ => {}
+        }
+        self.weapons = crate::pipes::actors(system).into_iter().filter(|&own| WEAPONS.contains(&system.memory.read32(own)) && system.memory.read32(own + WHOSE) == actor).collect();
+        for own in self.weapons.clone() {
+            crate::odyssey::pass_through(system, &mut self.off, own);
+        }
         true
     }
 
@@ -285,6 +360,9 @@ impl Capture {
         let kind = self.kind();
         // each its own way: one w/ a tail has other animations
         let shows = |kind: &Kind| match () {
+            _ if kind.way == Way::Hops && self.swung < SWING + 9 => "Attack",
+            _ if kind.way == Way::Lunges && self.dash < PULLS => "AttackSign",
+            _ if kind.way == Way::Lunges && self.dash < DASHES => "AttackLoop",
             _ if self.steps < DIVES + 8 => kind.rise,
             _ if !grounded && speed[1] > 4.0 => kind.rise,
             _ if !grounded => kind.fall,
@@ -307,6 +385,110 @@ impl Capture {
             if one.shown != name {
                 one.shown = name;
                 play(system, page, one.actor, name);
+            }
+        }
+    }
+
+    /// a Chain Chomp: the button makes it pull back and dash, `false` for as long as it goes its own pace
+    pub fn lunges(&mut self, wants: bool) -> bool {
+        self.dash = self.dash.saturating_add(1);
+        if wants && self.dash >= RESTS {
+            self.dash = 0;
+            self.struck.clear();
+        }
+        self.dash < DASHES
+    }
+
+    /// its chain, and whom it runs into
+    pub fn tied(&mut self, system: &mut System, at: V) {
+        let Some(one) = self.all.first().copied().filter(|_| self.kind().way == Way::Lunges && !self.dives()) else { return };
+        let (stake, count) = (self.stake, self.links.len() as f32);
+        for (i, link) in self.links.clone().into_iter().enumerate() {
+            let part = (i + 1) as f32 / (count + 1.0);
+            if system.memory.mapping_at(link).is_none() || system.memory.read32(link) != LINK {
+                continue;
+            }
+            let Some(pose) = pointer(system, link + 0x14) else { continue };
+            for k in 0..3 {
+                let v = stake[k] + (at[k] - stake[k]) * part + if k == 1 { 60.0 * part } else { 0.0 };
+                system.memory.write32(pose + 4 + 4 * k as u32, v.to_bits());
+            }
+        }
+        if (PULLS..DASHES + 4).contains(&self.dash) {
+            self.strike(system, one.actor, 190.0);
+        }
+    }
+
+    /// Hammer Bro and his brother: a throw as long as the button is held, and what's in the air hits like Mario's own would
+    pub fn arms(&mut self, system: &mut System, page: u32, wants: bool, at: V, front: (f32, f32)) {
+        self.swung = self.swung.saturating_add(1);
+        let Some(one) = self.all.first().copied().filter(|_| self.kind().way == Way::Hops && !self.dives()) else { return };
+        let gone = |system: &mut System, own: u32| system.memory.mapping_at(own).is_none() || system.memory.read32(own + WHOSE) != one.actor;
+        for (own, steps) in std::mem::take(&mut self.thrown) {
+            if gone(system, own) || system.memory.read16(own + 0x54) != 0 || steps > 200 || steps > 3 && pointer(system, own + NERVES).is_some_and(|nerves| HELD.contains(&now(system, nerves))) {
+                continue;
+            }
+            self.strike(system, own, 120.0);
+            self.thrown.push((own, steps + 1));
+        }
+        if wants && self.swung >= PAUSE && self.hand.is_none() {
+            let free = self.weapons.iter().copied().find(|own| !self.thrown.iter().any(|(other, _)| other == own));
+            if let Some(own) = free.filter(|&own| !gone(system, own)) {
+                method(system, own, TAKES, &[]);
+                (self.hand, self.swung) = (Some(own), 0);
+            }
+        }
+        if let Some(own) = self.hand.filter(|_| self.swung >= SWING) {
+            self.hand = None;
+            if gone(system, own) {
+                return;
+            }
+            // it flies the way he looks, and as far as at one far away
+            if let Some(pose) = pointer(system, own + 0x14) {
+                face(system, pose, front.0.atan2(front.1));
+            }
+            if system.memory.read32(own) == WEAPONS[0] {
+                for (k, v) in [at[0] + front.0 * 2000.0, at[1], at[2] + front.1 * 2000.0].into_iter().enumerate() {
+                    system.memory.write32(own + AIMED + 4 * k as u32, v.to_bits());
+                }
+                method(system, own, THROWS, &[]);
+            } else {
+                // from where and how fast
+                let (from, fast) = (page + IDLE + 0x40, page + IDLE + 0x4C);
+                for (k, v) in [at[0] + front.0 * 70.0, at[1] + 90.0, at[2] + front.1 * 70.0, front.0 * QUICK, 0.0, front.1 * QUICK].into_iter().enumerate() {
+                    system.memory.write32(from + 4 * k as u32, v.to_bits());
+                }
+                method(system, own, THROWS, &[from, 0, fast]);
+            }
+            crate::odyssey::pass_through(system, &mut self.off, own);
+            self.struck.clear();
+            self.thrown.push((own, 0));
+            log::debug!("capture: threw {own:08X}");
+        }
+    }
+
+    fn strike(&mut self, system: &mut System, own: u32, wide: f32) {
+        let (Some(at), Some(&with)) = (crate::pipes::place(system, own), crate::odyssey::sensors(system, own).first()) else { return };
+        for actor in crate::pipes::actors(system) {
+            let class = system.memory.read32(actor);
+            if NONE_TO_HIT.contains(&class) || class == LINK || WEAPONS.contains(&class) || system.memory.read16(actor + 0x54) != 0 || self.struck.contains(&actor) || self.all.iter().any(|one| one.actor == actor) {
+                continue;
+            }
+            let Some(to) = crate::pipes::place(system, actor) else { continue };
+            if (to[0] - at[0]).hypot(to[2] - at[2]) > wide || !(-160.0..110.0).contains(&(to[1] - at[1])) {
+                continue;
+            }
+            let all: Vec<_> = crate::odyssey::sensors(system, actor).into_iter().flat_map(|sensor| HITS.map(|says| (sensor, says))).collect();
+            for (sensor, says) in all {
+                match system.call_guest(says, &[sensor, with], 400_000) {
+                    Ok(0) => {}
+                    Ok(_) => {
+                        log::debug!("capture: hit {class:06X}");
+                        self.struck.push(actor);
+                        break;
+                    }
+                    Err(error) => log::warn!("capture: {error}"),
+                }
             }
         }
     }
@@ -403,6 +585,17 @@ fn call(system: &mut System, function: u32, with: &[u32]) {
     }
     if let Err(error) = system.call_guest(function, with, 200_000) {
         log::warn!("capture: {error}");
+    }
+}
+
+/// one of its own functions
+fn method(system: &mut System, actor: u32, which: u32, with: &[u32]) {
+    let table = system.memory.read32(actor);
+    let function = system.memory.read32(table + which);
+    if system.memory.mapping_at(function).is_some() {
+        if let Err(error) = system.call_guest(function, &[&[actor], with].concat(), 400_000) {
+            log::warn!("capture: {error}");
+        }
     }
 }
 

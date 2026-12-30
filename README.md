@@ -53,7 +53,7 @@ The extras are in five lists that open and close: Moves and Cappy, Power Moons, 
 | **Mario moves like in Odyssey** | **Off**, **Simple** (animations made for this port, no other files needed) or **Real Odyssey** (Mario's real animations and the real Cappy, from your own copy of Super Mario Odyssey) |
 | **Camera** | The game's own, Free, or Behind Mario: the right stick turns it |
 | **Camera with bosses** | The same as everywhere, from above, or the game's own: for Boom Boom, Pom Pom and Bowser |
-| **Power Moons** | With **Real Odyssey**. Three to five in every level, 351 in all, shaped like the ones in your files and each with its own title. Mario or Cappy takes them. Works from the next start of the game |
+| **Power Moons** | With **Real Odyssey**. Seven to nine in every level, 731 in all, shaped like the ones in your files and each with its own title. Mario or Cappy takes them. Works from the next start of the game |
 | **Buried moons** | From World 2 on, most levels have a moon under the ground. A signal gets quicker the nearer Mario is, and he looks around for it. Ground pound on the spot |
 | **Moons open the gates** | Levels locked behind Star Medals also open with that many Power Moons. The world map shows how many each one needs |
 | **Odyssey health** | With **Real Odyssey**. Three hits like in Odyssey, no small Mario and no power-ups. A coin gives one back, a power-up all three. 50 levels hide a Life-Up Heart, and with it there are six. The star still makes Mario invincible |
@@ -71,7 +71,7 @@ The extras are in five lists that open and close: Moves and Cappy, Power Moons, 
 | **Mirror mode** | Every level the other way round, left is right |
 | **Cappy** | Off keeps the cap on Mario's head, all the other moves stay |
 | **Homing throw** | A second throw sends Cappy after the nearest enemy. Off by default, so he flies where you aim |
-| **Captures** | With **Real Odyssey**. Throw Cappy at a Goomba, Paragoomba, Bullet Bill, Banzai Bill or Cheep Cheep and Mario takes it over: Goombas stack, Paragoombas and bills fly, Cheep Cheeps swim. Crouch lets go |
+| **Captures** | With **Real Odyssey**. Throw Cappy at a Goomba, Paragoomba, Bullet Bill, Banzai Bill, Cheep Cheep, Hammer Bro, Boomerang Bro, Chain Chomp or Lava Bubble and Mario takes it over: Goombas stack, Paragoombas and bills fly, Cheep Cheeps swim, the Bros throw (throw button), the Chain Chomp dashes on its chain (throw button), the Lava Bubble swims through lava and leaps out of it (jump). Crouch lets go |
 | **Quicker pipes** | Roll or ground pound into a pipe to go straight in |
 | **Odyssey sounds** | Mario's moves, Cappy, pipes and water sound like in Odyssey. Needs `SoundData` in your files |
 | **Cappy with every power-up** | With a power-up on, Triangle throws Cappy and Square stays the power-up's own |

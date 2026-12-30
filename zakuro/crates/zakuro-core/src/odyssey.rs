@@ -2420,6 +2420,7 @@ fn ride(system: &mut System, state: &mut Odyssey, block: u32, ground: u32, name:
     }
     let own_cap = state.cap.is_some();
     let lets_go = !capture.dives() && state.since_crouch <= 1 && state.crouching;
+    let dry = capture.ashore > DRIES;
     let boom = capture.boom(system, at) || wall && capture.kind().way == Way::Shoots;
     if wall {
         go(system, ground, FALL);
@@ -2427,13 +2428,14 @@ fn ride(system: &mut System, state: &mut Odyssey, block: u32, ground: u32, name:
     // a pit takes the creature, not him: he's himself again b4, for the bubble or the game to go on as ever
     page(system, state);
     let collider = system.memory.read32(ground - GROUND + 8);
-    let pit = !stands && read[4] < -8.0 && !capture.dives() && state.rescue.lost(system, state.page, collider, at);
-    if stands && !capture.dives() && state.extras.rescue && !state.extras.daredevil {
+    let swims = capture.kind().way == Way::Leaps;
+    let pit = !swims && !stands && read[4] < -8.0 && !capture.dives() && state.rescue.lost(system, state.page, collider, at);
+    if stands && !swims && !capture.dives() && state.extras.rescue && !state.extras.daredevil {
         let collider = system.memory.read32(ground - GROUND + 8);
         state.rescue.know(system, collider);
         state.rescue.stands(at, true);
     }
-    if pit || !calm || !own_cap || lets_go || boom || !capture.holds(system) || !state.extras.captures {
+    if pit || !calm || !own_cap || lets_go || boom || dry || !capture.holds(system) || !state.extras.captures {
         if boom {
             capture.explode(system, state.page);
         }
@@ -2447,7 +2449,7 @@ fn ride(system: &mut System, state: &mut Odyssey, block: u32, ground: u32, name:
             }
         }
         state.since_crouch = 99;
-        if (lets_go || boom) && calm && !pit {
+        if (lets_go || boom || dry) && calm && !pit {
             state.pops = true;
             // others stand right there: a moment to get away
             crate::hits::spare(system, ground - GROUND, SPARED);
@@ -2500,6 +2502,58 @@ fn ride(system: &mut System, state: &mut Odyssey, block: u32, ground: u32, name:
                     speed[1] = if state.jumping && state.pushed_for < 90 { (speed[1] + 7.0).min(15.0) } else { speed[1].max(-9.0) };
                 }
             }
+            Way::Lunges => {
+                let front = [0xC, 0x14].map(|o| f32::from_bits(system.memory.read32(block + o)));
+                if capture.lunges(faster) {
+                    let along = if capture.dash < crate::capture::PULLS { -5.0 } else { LUNGE };
+                    (speed[0], speed[2]) = (front[0] * along, front[1] * along);
+                } else if fast > kind.pace {
+                    (speed[0], speed[2]) = (speed[0] / fast * kind.pace, speed[2] / fast * kind.pace);
+                }
+                if stands && pushed > 0.2 && !state.jumping && capture.dash > crate::capture::DASHES {
+                    speed[1] = CHOMP_HOPS;
+                }
+                // no further than its chain lets it
+                let (x, z) = (place[0] + speed[0] - capture.stake[0], place[2] + speed[2] - capture.stake[2]);
+                let far = x.hypot(z);
+                if far > crate::capture::CHAIN {
+                    let keep = crate::capture::CHAIN / far;
+                    (speed[0], speed[2]) = (capture.stake[0] + x * keep - place[0], capture.stake[2] + z * keep - place[2]);
+                }
+            }
+            Way::Leaps if place[1] <= capture.level + 12.0 || !stands => {
+                capture.ashore += u32::from(capture.ashore > 0);
+                let want = [to.0 * pace, to.1 * pace];
+                let glide = capture.glide;
+                capture.glide = [glide[0] + (want[0] - glide[0]) * 0.2, (glide[1] - SINKS).max(-24.0), glide[2] + (want[1] - glide[2]) * 0.2];
+                speed[1] = capture.glide[1];
+                (speed[0], speed[2]) = (capture.glide[0], capture.glide[2]);
+                if place[1] + speed[1].min(0.0) <= capture.level {
+                    // on the lava: up to its surface, and out w/ a leap
+                    capture.ashore = 0;
+                    place[1] += (capture.level - place[1]).clamp(-20.0, 20.0);
+                    speed[1] = if state.jumping { LEAPS } else { 0.0 };
+                    capture.glide[1] = speed[1];
+                }
+            }
+            Way::Leaps => {
+                // dry land isn't for it
+                capture.ashore += 1;
+                let pace = pace * FLOUNDERS;
+                if fast > pace {
+                    (speed[0], speed[2]) = (speed[0] / fast * pace, speed[2] / fast * pace);
+                }
+                speed[1] = HOPS;
+                capture.glide = speed;
+            }
+            Way::Hops => {
+                if fast > kind.pace {
+                    (speed[0], speed[2]) = (speed[0] / fast * kind.pace, speed[2] / fast * kind.pace);
+                }
+                if stands && pushed > 0.2 && !state.jumping {
+                    speed[1] = BRO_HOPS;
+                }
+            }
             Way::Shoots => {
                 let front = capture.steer((pushed > 0.3).then_some(to));
                 (speed[0], speed[1], speed[2]) = (front.0 * pace, 0.0, front.1 * pace);
@@ -2525,7 +2579,7 @@ fn ride(system: &mut System, state: &mut Odyssey, block: u32, ground: u32, name:
     }
     let mut front = [0xC, 0x14].map(|o| f32::from_bits(system.memory.read32(block + o)));
     let (way, fast) = (kind.way, speed[0].hypot(speed[2]));
-    if !capture.dives() && (way == Way::Shoots || way == Way::Swims && fast > 3.0) {
+    if !capture.dives() && (way == Way::Shoots || matches!(way, Way::Swims | Way::Leaps) && fast > 3.0) {
         front = [speed[0] / fast, speed[2] / fast];
         for (o, v) in [0xC, 0x14].into_iter().zip(front) {
             system.memory.write32(block + o, v.to_bits());
@@ -2535,6 +2589,9 @@ fn ride(system: &mut System, state: &mut Odyssey, block: u32, ground: u32, name:
     capture.friends(system, place);
     if !capture.dives() {
         capture.step(system, state.page, place, (front[0], front[1]), speed, stands);
+        let wants = system.services.hid.input.buttons.intersects(PadState::Y | PadState::X);
+        capture.tied(system, place);
+        capture.arms(system, state.page, wants, place, (front[0], front[1]));
     } else {
         capture.steps += 1;
     }
@@ -2583,7 +2640,7 @@ pub fn places(system: &mut System, class: u32) -> Vec<[f32; 3]> {
 
 /// the nearest of them goes there, from where Mario is, for tests. Class 0 is any that can be captured, that far before him
 pub fn bring(system: &mut System, class: u32, by: [f32; 3]) {
-    if system.odyssey.capture.on() {
+    if class == 0 && system.odyssey.capture.on() {
         return;
     }
     let Some((block, ..)) = player(system) else { return };
@@ -2592,8 +2649,9 @@ pub fn bring(system: &mut System, class: u32, by: [f32; 3]) {
     let by = if class == 0 { [front[0] * by[2].abs(), by[1], front[1] * by[2].abs()] } else { by };
     let mut all = crate::pipes::actors(system);
     all.retain(|&one| system.memory.read16(one + 0x54) == 0 && if class == 0 { crate::capture::can(system, one) } else { system.memory.read32(one) == class });
+    let captured = system.odyssey.capture.on();
     let far = |system: &mut System, one: u32| crate::pipes::place(system, one).map_or(f32::MAX, |at| (at[0] - me[0]).hypot(at[2] - me[2]));
-    if let Some((away, one)) = all.into_iter().map(|one| (far(system, one), one)).min_by(|a, b| a.0.total_cmp(&b.0)) {
+    if let Some((away, one)) = all.into_iter().map(|one| (far(system, one), one)).filter(|(away, _)| class == 0 || !captured || *away > 80.0).min_by(|a, b| a.0.total_cmp(&b.0)) {
         log::debug!("odyssey: brought {one:08X} from {away:.0} away, Mario at {me:.0?}");
         move_to(system, one, [0, 1, 2].map(|i| me[i] + by[i]));
     }
@@ -2610,6 +2668,15 @@ fn hide(system: &mut System, capture: &mut crate::capture::Capture) {
 const SPARED: u32 = 45;
 /// a captured Cheep Cheep on land: how much of its pace is left, and how it hops along
 const FLOUNDERS: f32 = 0.45;
+/// how fast a Chain Chomp dashes, how it hops along, and how high a Lava Bubble leaps
+const LUNGE: f32 = 42.0;
+const CHOMP_HOPS: f32 = 9.0;
+const LEAPS: f32 = 47.0;
+const SINKS: f32 = 1.5;
+/// and steps until it's out, on dry land
+const DRIES: u32 = 110;
+/// and how high a Hammer Bro does w/ every step
+const BRO_HOPS: f32 = 13.0;
 const HOPS: f32 = 15.0;
 /// steps he shows it: 3.5 seconds in Odyssey, w/ the world standing still
 const WON_STEPS: u32 = 105;
@@ -3128,14 +3195,16 @@ fn leave_alone(system: &mut System, numb: &mut Vec<(u32, u32, u32)>, mario: [f32
     }
 }
 
+/// the parts of one of the game's things that feel others
+pub(crate) fn sensors(system: &mut System, one: u32) -> Vec<u32> {
+    let Some(group) = pointer(system, one + 0x30) else { return Vec::new() };
+    let Some(list) = pointer(system, group + 8) else { return Vec::new() };
+    let count = system.memory.read32(group).min(8);
+    (0..count).filter_map(|i| pointer(system, list + i * 4).filter(|&sensor| system.memory.mapping_at(sensor + 0x28).is_some() && system.memory.read32(sensor + 0x28) == one)).collect()
+}
+
 /// one of the game's things doesn't feel Mario any more, nor he it, `off` says which of its sensors that took
 pub(crate) fn pass_through(system: &mut System, off: &mut Vec<(u32, u32)>, one: u32) {
-    let sensors = |system: &mut System, one: u32| -> Vec<u32> {
-        let Some(group) = pointer(system, one + 0x30) else { return Vec::new() };
-        let Some(list) = pointer(system, group + 8) else { return Vec::new() };
-        let count = system.memory.read32(group).min(8);
-        (0..count).filter_map(|i| pointer(system, list + i * 4).filter(|&sensor| system.memory.mapping_at(sensor + 0x28).is_some() && system.memory.read32(sensor + 0x28) == one)).collect()
-    };
     let others = sensors(system, one);
     for &sensor in &others {
         system.memory.write16(sensor + FELT, 0);

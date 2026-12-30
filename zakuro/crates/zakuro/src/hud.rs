@@ -373,7 +373,7 @@ fn moons(ctx: &egui::Context, top: Rect, count: Count, row: usize) {
     let one = top.height() / 720.0;
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("moons"))).with_clip_rect(top);
     for (i, &found) in count.found.iter().take(count.of).enumerate() {
-        let middle = top.left_top() + vec2(52.0 + 62.0 * i as f32, 128.0 + 68.0 * row as f32) * one;
+        let middle = top.left_top() + vec2(52.0 + 62.0 * (i % 5) as f32, 128.0 + 68.0 * row as f32 + 54.0 * (i / 5) as f32) * one;
         let (color, edge) = if found { (Color32::from_rgb(255, 214, 40), Color32::from_rgb(150, 96, 0)) } else { (Color32::from_black_alpha(70), Color32::from_rgba_unmultiplied(255, 255, 255, 150)) };
         moon(&painter, middle, 22.0 * one * pop(count.taken, i), color, edge);
     }

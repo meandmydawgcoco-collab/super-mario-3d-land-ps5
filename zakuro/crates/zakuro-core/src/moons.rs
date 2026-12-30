@@ -1,4 +1,4 @@
-//! Power Moons in Super Mario 3D Land (European build): three to five in every level. They're things of the game's own kind that turn
+//! Power Moons in Super Mario 3D Land (European build): seven to nine in every level. They're things of the game's own kind that turn
 //! by themselves, put into copies of the levels made from the player's own game, and look like the moons of the player's own
 //! Odyssey. The game's files stay as they are, and without the moons it plays with those.
 use std::collections::BTreeMap;
@@ -17,12 +17,15 @@ pub use spots::SPOTS;
 
 /// names the game knows for turning things, w/o there being any: one for each moon, so each can look its own way, and the
 /// last for a Life-Up Heart
-const NAMES: [&str; 6] = ["OtherRotateParts", "OtaRotateParts", "IwasaRotateParts", "MotokuraRotateParts", "MurataRotateParts", "MatsuzakiRotateParts"];
+const NAMES: [&str; 10] = [
+    "OtherRotateParts", "OtaRotateParts", "IwasaRotateParts", "MotokuraRotateParts", "MurataRotateParts",
+    "HayashidaRotateParts", "HiratakeRotateParts", "HishinumaRotateParts", "KakinumaRotateParts", "MatsuzakiRotateParts",
+];
 /// the most moons a level has
-pub const MOST: usize = 5;
+pub const MOST: usize = 9;
 const HEART: usize = MOST;
 /// another number makes the files anew
-const VERSION: &str = "8";
+const VERSION: &str = "9";
 /// how fast one turns, in tenths of a degree
 const TURN: i32 = 360;
 
@@ -92,6 +95,26 @@ const POINTS: u32 = 0x800;
 const CORNERS: u32 = 0x4000;
 const LOOKS: u32 = 0x1_0000;
 const LOOK: u32 = 0x2_0000;
+/// which place in the block is whose: the first five and the heart have the ones they always had, for older saved states
+fn slot(which: usize) -> u32 {
+    match which {
+        0..5 => which as u32,
+        HEART => 5,
+        _ => which as u32 + 1,
+    }
+}
+
+/// where in the block its list is: there's no more room before the triangles, but there is in front of the heart's
+fn own_list(which: usize) -> u32 {
+    match slot(which) {
+        slot @ 0..=5 => LISTS + slot * LIST,
+        slot => HEARTS + LISTS + (slot - 6) * LIST,
+    }
+}
+
+/// how many items a level can animate: the game has places for 32 and doesn't check, 3-1 needs more w/ the moons
+const PLACES: u32 = 0x003A_94BC;
+
 /// how high one is, and how near Mario's middle or Cappy has to come
 const HIGH: f32 = 140.0;
 const NEAR: f32 = 150.0;
@@ -159,7 +182,7 @@ pub struct Moons {
     signal: Option<(f32, u32)>,
     block: u32,
     /// found so far: a bit for each moon of a level, by its name
-    found: Option<BTreeMap<String, u8>>,
+    found: Option<BTreeMap<String, u16>>,
 }
 
 impl Moons {
@@ -172,10 +195,10 @@ impl Moons {
         Some(system.config.data_dir.as_ref()?.join("odyssey-moons.txt"))
     }
 
-    fn found(&mut self, system: &System) -> &mut BTreeMap<String, u8> {
+    fn found(&mut self, system: &System) -> &mut BTreeMap<String, u16> {
         self.found.get_or_insert_with(|| {
             let text = Self::file(system).and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
-            text.lines().filter_map(|line| line.split_once('=')).filter_map(|(name, bits)| Some((name.trim().to_owned(), bits.trim().parse::<u8>().ok()? & 31))).collect()
+            text.lines().filter_map(|line| line.split_once('=')).filter_map(|(name, bits)| Some((name.trim().to_owned(), bits.trim().parse::<u16>().ok()? & ((1 << MOST) - 1)))).collect()
         })
     }
 
@@ -208,6 +231,9 @@ impl Moons {
 
     /// once a frame, after the game's own
     pub(crate) fn frame(&mut self, system: &mut System) {
+        if system.memory.read32(PLACES) == 32 {
+            system.memory.write32(PLACES, 64);
+        }
         let Some((mario, _, _)) = crate::odyssey::player(system) else {
             if self.wait > 0 {
                 let (found, block) = (self.found.take(), self.block);
@@ -383,10 +409,10 @@ impl Moons {
         let (mut list, mut length) = (system.memory.read32(words), system.memory.read32(words + 4));
         let marked = |system: &mut System, at: u32| at & 0xFFF == 0 && system.memory.mapping_at(at).is_some() && system.memory.read32(at) == MAGIC;
         // a saved state's have theirs already
-        let block = list.wrapping_sub(LISTS + which as u32 * LIST);
+        let block = list.wrapping_sub(own_list(which));
         if marked(system, block) {
             self.block = block;
-            (list, length) = (system.memory.read32(block + OWN + 8 * which as u32), system.memory.read32(block + OWN + 4 + 8 * which as u32));
+            (list, length) = (system.memory.read32(block + OWN + 8 * slot(which)), system.memory.read32(block + OWN + 4 + 8 * slot(which)));
         }
         if length != 0x70 || system.memory.mapping_at(list).is_none() || system.memory.read32(list + 4) != 0x000F_0227 {
             return None;
@@ -404,12 +430,12 @@ impl Moons {
         commands.extend((0..0x70 / 4).map(|i| system.memory.read32(list + 4 * i)));
         commands[start] = (gpu + own + POINTS) | 1 << 31;
         commands[start + 2] = mine.triangles.len() as u32 * 3;
-        let mine = self.block + LISTS + which as u32 * LIST;
+        let mine = self.block + own_list(which);
         for (i, word) in commands.iter().enumerate() {
             system.memory.write32(mine + 4 * i as u32, *word);
         }
-        system.memory.write32(self.block + OWN + 8 * which as u32, list);
-        system.memory.write32(self.block + OWN + 4 + 8 * which as u32, length);
+        system.memory.write32(self.block + OWN + 8 * slot(which), list);
+        system.memory.write32(self.block + OWN + 4 + 8 * slot(which), length);
         system.memory.write32(words, mine);
         system.memory.write32(words + 4, commands.len() as u32 * 4);
         Some(())
