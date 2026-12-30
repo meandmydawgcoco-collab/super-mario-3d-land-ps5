@@ -232,7 +232,7 @@ impl Moons {
     /// once a frame, after the game's own
     pub(crate) fn frame(&mut self, system: &mut System) {
         if system.memory.read32(PLACES) == 32 {
-            system.memory.write32(PLACES, 64);
+            system.memory.write32_privileged(PLACES, 128);
         }
         let Some((mario, _, _)) = crate::odyssey::player(system) else {
             if self.wait > 0 {
