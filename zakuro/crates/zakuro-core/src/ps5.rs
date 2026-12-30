@@ -542,6 +542,7 @@ fn run(game: &Path, update: Option<PathBuf>, code: Option<PathBuf>, data_dir: &P
         (None, _) => "no PS5 file: the interpreter runs the game, slowly",
     });
     extras.start(&mut system, data_dir);
+    let mut tape = option_env!("ZAKURO_TEST_AUTOPLAY").and_then(|_| std::fs::File::create(data_dir.join("shot-pictures/sound.raw")).ok()).map(std::io::BufWriter::new);
     let screen_size = presenter.size();
     let overlay = Overlay::default();
     let mut frames: u64 = 0;
@@ -644,7 +645,15 @@ fn run(game: &Path, update: Option<PathBuf>, code: Option<PathBuf>, data_dir: &P
             light = next;
         }
         if !paused {
-            sound.push(&system.take_audio());
+            let heard = system.take_audio();
+            // a test build writes down what it sends to the TV: 16 bits, both channels
+            if option_env!("ZAKURO_TEST_AUTOPLAY").is_some() {
+                use std::io::Write;
+                if let Some(file) = &mut tape {
+                    let _ = file.write_all(&heard.iter().flatten().flat_map(|one| one.to_le_bytes()).collect::<Vec<u8>>());
+                }
+            }
+            sound.push(&heard);
         }
         let (top, bottom) = (shown(&mut system, zakuro_common::Screen::Top), shown(&mut system, zakuro_common::Screen::Bottom));
         let (((top_pixels, top_width, top_height), top_gpu), ((bottom_pixels, bottom_width, bottom_height), bottom_gpu)) = (top, bottom);

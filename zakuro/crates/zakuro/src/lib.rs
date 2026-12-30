@@ -245,6 +245,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         context: pad_panel::Context::default(),
         land_cheats: land::Cheats::default(),
         land_place: None,
+        v_down: false,
         resize_after_full_screen: false,
     };
 
@@ -897,6 +898,8 @@ struct App {
     /// Super Mario 3D Land's: its cheats, and where it is, by its bottom screen
     land_cheats: land::Cheats,
     land_place: Option<land::Place>,
+    /// V is held
+    v_down: bool,
     /// the layout or the scale changed while the window was full screen, which kept its size,
     /// so leaving full screen fits the window to them
     resize_after_full_screen: bool,
@@ -1383,6 +1386,10 @@ impl App {
         }
         // letting go always gets thru, so no button stays held
         if to_game || !pressed {
+            // Super Mario 3D Land through Mario's eyes, unless the player gave the key to something else
+            if code == KeyCode::KeyV {
+                self.v_down = pressed && !self.settings.keys.binds(KeyCode::KeyV);
+            }
             self.keyboard.key(event.physical_key, pressed);
         }
     }
@@ -2164,6 +2171,7 @@ impl App {
         // camera has the stick to itself), and L2 or R2 use the spare item, which a 3DS does by touching it
         if zakuro_core::odyssey::fits(&game.system) && matches!(self.land_place, Some(land::Place::Level { .. })) {
             use zakuro_core::services::hid::PadState;
+            game.system.freecam.click = self.gamepads.holding(gilrs::Button::LeftThumb) || self.v_down;
             if game.system.freecam.mode == zakuro_core::freecam::Mode::Off && input.c_stick_x.abs() > 0.5 {
                 input.buttons |= if input.c_stick_x > 0.0 { PadState::RIGHT } else { PadState::LEFT };
             }
@@ -2744,7 +2752,8 @@ impl App {
         let program_id = self.program_id();
         let panel = self.panel_shown();
         let level = self.game.as_ref().filter(|_| matches!(self.land_place, Some(land::Place::Level { .. })));
-        let shown = level.map(|game| game.system.shown());
+        let map = self.game.as_ref().filter(|_| self.land_place == Some(land::Place::Map));
+        let shown = level.map(|game| game.system.shown()).or_else(|| map.map(|game| game.system.shown_on_map()));
         let shape = (self.view().map_or_else(|| self.screens(), |view| view.layout), self.shown_orientation().screen_orientation(), self.shown_top_width());
         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
         let show_fps = self.settings.show_fps;

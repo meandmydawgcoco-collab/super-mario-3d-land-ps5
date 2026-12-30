@@ -38,9 +38,10 @@ pub struct Kind {
     land: &'static str,
 }
 
-const KINDS: [Kind; 9] = [
+const KINDS: [Kind; 10] = [
     Kind { class: 0x003D_2CE8, name: "Goomba", head: 124.0, high: 100.0, pace: 15.0, way: Way::Walks, wait: "Wait", walk: "Walk", run: "Run", rise: "JumpStart", fall: "FallLoop", land: "Land" },
     Kind { class: 0x003C_49E0, name: "Tail Goomba", head: 124.0, high: 100.0, pace: 15.0, way: Way::Walks, wait: "Walk", walk: "Walk", run: "Walk", rise: "Jump", fall: "JumpWait", land: "Land" },
+    Kind { class: BIG, name: "Giant Tail Goomba", head: 365.0, high: 0.0, pace: 15.0, way: Way::Walks, wait: "Walk", walk: "Walk", run: "Walk", rise: "Jump", fall: "JumpWait", land: "Land" },
     Kind { class: 0x003C_4D50, name: "Paragoomba", head: 134.0, high: 100.0, pace: 15.0, way: Way::Flaps, wait: "Fly", walk: "Fly", run: "Fly", rise: "Fly", fall: "Fly", land: "Fly" },
     Kind { class: 0x003D_2C4C, name: "Bullet Bill", head: 110.0, high: 0.0, pace: 24.0, way: Way::Shoots, wait: "Wait", walk: "Wait", run: "Wait", rise: "Wait", fall: "Wait", land: "Wait" },
     Kind { class: 0x003C_4944, name: "Tail Bullet Bill", head: 110.0, high: 0.0, pace: 24.0, way: Way::Shoots, wait: "Wait", walk: "Wait", run: "Wait", rise: "Wait", fall: "Wait", land: "Wait" },
@@ -50,6 +51,11 @@ const KINDS: [Kind; 9] = [
     Kind { class: 0x003C_FD1C, name: "Cheep Cheep", head: 132.0, high: 0.0, pace: 20.0, way: Way::Swims, wait: "SwimWait", walk: "SwimWait", run: "SwimWait", rise: "SwimWait", fall: "SwimWait", land: "SwimWait" },
 ];
 
+/// the giant one is no class of its own: the level calls it KuriboTailBig, a Tail Goomba w/ another model
+const BIG: u32 = 1;
+const TAILED: u32 = 0x003C_49E0;
+const CALLED: u32 = 0x10;
+
 /// for tests
 pub fn can(system: &mut System, actor: u32) -> bool {
     kind_of(system, actor).is_some()
@@ -57,7 +63,13 @@ pub fn can(system: &mut System, actor: u32) -> bool {
 
 /// which one this is
 fn kind_of(system: &mut System, actor: u32) -> Option<usize> {
-    let class = system.memory.read32(actor);
+    let mut class = system.memory.read32(actor);
+    if class == TAILED {
+        let name = system.memory.read32(actor + CALLED);
+        if system.memory.mapping_at(name + 13).is_some() && *b"Big" == [10, 11, 12].map(|i| system.memory.read8(name + i)) {
+            class = BIG;
+        }
+    }
     KINDS.iter().position(|kind| kind.class == class)
 }
 
@@ -137,7 +149,7 @@ impl Capture {
     pub fn near(&mut self, system: &mut System, cappy: V, wet: bool) -> Option<(u32, V)> {
         let mut best: Option<(f32, u32, V)> = None;
         for actor in crate::pipes::actors(system) {
-            if !kind_of(system, actor).is_some_and(|kind| (KINDS[kind].way == Way::Swims) == wet) || system.memory.read16(actor + 0x54) != 0 || self.dazed.iter().any(|(one, _)| one.actor == actor) {
+            if !kind_of(system, actor).is_some_and(|kind| KINDS[kind].way == Way::Swims || !wet) || system.memory.read16(actor + 0x54) != 0 || self.dazed.iter().any(|(one, _)| one.actor == actor) {
                 continue;
             }
             let Some(at) = crate::pipes::place(system, actor) else { continue };
@@ -196,12 +208,12 @@ impl Capture {
 
     /// another one like it under his feet joins from below
     pub fn stack(&mut self, system: &mut System, page: u32, at: V, falls: bool) -> Option<V> {
-        if !falls || self.kind().way != Way::Walks || self.dives() || self.all.len() >= 10 {
+        if !falls || self.kind().way != Way::Walks || self.kind().high == 0.0 || self.dives() || self.all.len() >= 10 {
             return None;
         }
-        let class = self.kind().class;
+        // any that walks will do, also one w/ a tail
         for actor in crate::pipes::actors(system) {
-            if system.memory.read32(actor) != class || system.memory.read16(actor + 0x54) != 0 || self.all.iter().any(|one| one.actor == actor) {
+            if !kind_of(system, actor).is_some_and(|kind| KINDS[kind].way == Way::Walks && KINDS[kind].high > 0.0) || system.memory.read16(actor + 0x54) != 0 || self.all.iter().any(|one| one.actor == actor) {
                 continue;
             }
             let Some(to) = crate::pipes::place(system, actor) else { continue };
@@ -253,9 +265,10 @@ impl Capture {
 
     /// its own kind takes him for one of them
     pub fn friends(&mut self, system: &mut System, at: V) {
-        let class = self.kind().class;
+        let (class, walks) = (self.kind().class, self.kind().way == Way::Walks);
         for actor in crate::pipes::actors(system) {
-            if system.memory.read32(actor) != class || system.memory.read16(actor + 0x54) != 0 || self.off.iter().any(|(_, owner)| *owner == actor) {
+            let friend = system.memory.read32(actor) == class || walks && kind_of(system, actor).is_some_and(|kind| KINDS[kind].way == Way::Walks);
+            if !friend || system.memory.read16(actor + 0x54) != 0 || self.off.iter().any(|(_, owner)| *owner == actor) {
                 continue;
             }
             if crate::pipes::place(system, actor).is_some_and(|to| (to[0] - at[0]).hypot(to[2] - at[2]) < COMES) {
@@ -270,7 +283,8 @@ impl Capture {
         self.landed = if grounded { self.landed.saturating_add(1) } else { 0 };
         let fast = speed[0].hypot(speed[2]);
         let kind = self.kind();
-        let name = match () {
+        // each its own way: one w/ a tail has other animations
+        let shows = |kind: &Kind| match () {
             _ if self.steps < DIVES + 8 => kind.rise,
             _ if !grounded && speed[1] > 4.0 => kind.rise,
             _ if !grounded => kind.fall,
@@ -289,6 +303,7 @@ impl Capture {
             }
             face(system, pose, turned);
             call(system, STOP, &[one.actor]);
+            let name = kind_of(system, one.actor).map_or(kind.wait, |own| shows(&KINDS[own]));
             if one.shown != name {
                 one.shown = name;
                 play(system, page, one.actor, name);
@@ -303,7 +318,7 @@ impl Capture {
 
     /// is what he's in still there?
     pub fn holds(&self, system: &mut System) -> bool {
-        self.all.iter().all(|one| system.memory.mapping_at(one.actor).is_some() && system.memory.read32(one.actor) == self.kind().class && system.memory.read8(one.actor + 0x54) == 0)
+        self.all.iter().all(|one| system.memory.mapping_at(one.actor).is_some() && kind_of(system, one.actor).is_some() && system.memory.read8(one.actor + 0x54) == 0)
     }
 
     /// he's out again, they come to themselves in a moment

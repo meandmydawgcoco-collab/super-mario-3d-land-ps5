@@ -191,6 +191,11 @@ impl Moons {
         (!self.away).then_some(Count { found: std::array::from_fn(|i| bits >> i & 1 == 1), of: SPOTS[self.stage?].spots.len(), taken: self.taken, name: self.taken.zip(self.stage).map(|((which, age), stage)| (SPOTS[stage].titles[which], SPOTS[stage].place, age)), signal: self.signal })
     }
 
+    /// the things in the game that are the level's moons
+    pub(crate) fn actors(&self) -> Vec<u32> {
+        self.here.iter().flatten().map(|moon| moon.actor).collect()
+    }
+
     /// where those are that aren't taken yet, for the map
     pub fn left(&self) -> impl Iterator<Item = ([f32; 3], bool)> + '_ {
         self.here[..MOST].iter().flatten().filter(|moon| !moon.gone && !moon.buried && !self.away).map(|moon| (moon.at, moon.before))

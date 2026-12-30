@@ -22,7 +22,11 @@ struct Triangle {
     front: V,
     edges: [V; 3],
     height: f32,
+    /// what kind of floor: 1 hurts, 2 is lava
+    floor: u32,
 }
+
+const LAVA: u32 = 2;
 
 #[derive(Debug, Clone, Default)]
 pub struct Walls {
@@ -43,6 +47,15 @@ impl Around {
 
     /// the first thing on a line: how much of the way it's at, and which way it faces in the world
     pub fn hit(&self, from: V, along: V) -> Option<(f32, V)> {
+        self.first(from, along).map(|(near, front, _)| (near, front))
+    }
+
+    /// is lava the first thing on a line?
+    pub fn lava(&self, from: V, along: V) -> bool {
+        self.first(from, along).is_some_and(|(.., floor)| floor == LAVA)
+    }
+
+    fn first(&self, from: V, along: V) -> Option<(f32, V, u32)> {
         let (mut near, mut front) = (1.0, None);
         for (rows, t) in &self.0 {
             let turned = |v: V| rows.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2]);
@@ -52,10 +65,10 @@ impl Around {
                 let n = t.front;
                 let world: V = std::array::from_fn(|c| (0..3).map(|r| rows[r][c] * n[r]).sum());
                 let long = dot(world, world).sqrt().max(1e-6);
-                front = Some(world.map(|v| v / long));
+                front = Some((world.map(|v| v / long), t.floor));
             }
         }
-        front.map(|front| (near, front))
+        front.map(|(front, floor)| (near, front, floor))
     }
 }
 
@@ -264,6 +277,7 @@ fn read_solid(system: &mut System, server: u32, file: u32) -> Option<(bool, Vec<
             front: way(system, 6),
             edges: [way(system, 8), way(system, 10), way(system, 12)],
             height: f32::from_bits(system.memory.read32(at)),
+            floor: row >> 7 & 0x3F,
         });
     }
     let large = (0..3).any(|i| high[i] - low[i] > SMALL);

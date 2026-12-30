@@ -23,6 +23,8 @@ const HARD: Shake = shake(190, 80, 150);
 const STOMP: Shake = shake(60, 170, 90);
 const ROLL: Shake = shake(70, 70, 80);
 const ROLLING: Shake = shake(0, 50, 60);
+const PIPE: Shake = shake(80, 130, 200);
+const DOOR: Shake = shake(120, 80, 160);
 const FLAG: Shake = shake(60, 170, 220);
 const GOAL: Shake = shake(130, 190, 320);
 const FIRE: Shake = shake(150, 150, 450);
@@ -65,6 +67,13 @@ impl Rumble {
         }
     }
 
+    /// Mario is hit: w/ Odyssey's moves he takes that his own way, the game's animations say nothing of it
+    pub(crate) fn hit(&mut self) {
+        if self.enabled {
+            self.feel(HURT);
+        }
+    }
+
     fn feel(&mut self, shake: Shake) {
         // the stronger one when two come together
         let weight = |shake: Shake| (u32::from(shake.big) + u32::from(shake.small)) * shake.ms;
@@ -93,6 +102,9 @@ fn felt(name: &str) -> Option<Shake> {
     Some(match name {
         "HipDropLand" | "LandStiffen" => HARD,
         "Rolling" => ROLL,
+        // out of one, and the animations between them, aren't another
+        "DokanIn" | "DokanSideIn" | "DokanOut" | "DokanSideOut" | "DokanPlayerOut" | "DokanPlayerOutSide" => PIPE,
+        _ if name.starts_with("Door") => DOOR,
         _ if name.contains("Trample") => STOMP,
         _ if name.contains("Damage") || name == "WallHit" => HURT,
         _ => return None,

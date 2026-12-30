@@ -7,6 +7,7 @@ use crate::System;
 use crate::clip;
 use crate::memory::{MemoryRegion, MemoryState, Permission};
 use crate::odyssey;
+use crate::services::hid::{InputState, PadState};
 use crate::walls::Walls;
 use zakuro_common::memory_map::{FCRAM_PADDR, PAGE_SIZE};
 use zakuro_cpu::Bus;
@@ -53,6 +54,8 @@ const SIDE: f32 = 70.0;
 /// going up over him: radians a step and how many
 const RISE: f32 = 0.2;
 const RISES: u32 = 5;
+/// frames something has to be in the way before it looks for another side
+const TIGHT: u32 = 12;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -80,6 +83,16 @@ pub enum Boss {
 pub struct FreeCamera {
     pub mode: Mode,
     pub boss: Boss,
+    /// levels that scroll by themselves don't: the camera goes along w/ Mario there too
+    pub waits: bool,
+    /// a click of the left stick shows the level through Mario's eyes, like in Odyssey
+    pub first_person: bool,
+    /// that click, held now, and a frame before
+    pub click: bool,
+    clicked: bool,
+    eyes: Option<Eyes>,
+    /// where the game has the angle the camera sees, and what it was before that view
+    angle: Option<(u32, f32)>,
     /// how far it should be, it gets there gently
     wide: f32,
     /// the copied table's place, to the game
@@ -87,6 +100,8 @@ pub struct FreeCamera {
     /// the camera taken over and its own table
     pub(crate) taken: Option<(u32, u32)>,
     /// things far away are shown too
+    /// the large parts that count as larger: what they had and have by their record
+    pub(crate) grown: std::collections::HashMap<u32, (u32, u32)>,
     sees_far: bool,
     yaw: f32,
     /// how far it went up for want of room
@@ -115,6 +130,9 @@ pub struct FreeCamera {
     walls: Walls,
     /// how much of its distance walls leave it, eased
     room_left: Option<f32>,
+    /// for how long something has been close behind it, and the side it swings to for that
+    tight: u32,
+    swing: Option<f32>,
     /// how much higher than the game has it the level's own camera is held, for Odyssey's high jumps
     lift: f32,
     show: Option<Show>,
@@ -144,7 +162,7 @@ fn lift(system: &mut System, state: &mut FreeCamera) -> Option<()> {
         }
         let name = named(system, camera);
         let calc = system.memory.read32(table + 4 * CALC);
-        if !playing(&name) || system.memory.read32(table + 4 * (FUNCTIONS - 1)) >> 20 == 0 || calc == EMPTY {
+        if !(playing(&name) || state.waits && name == SCROLLS) || system.memory.read32(table + 4 * (FUNCTIONS - 1)) >> 20 == 0 || calc == EMPTY {
             return None;
         }
         copy(system, state, table)?;
@@ -225,6 +243,15 @@ pub(crate) fn looking(system: &mut System, actor: u32) -> Option<(f32, f32)> {
 fn playing(name: &str) -> bool {
     matches!(name, "Parallel" | "RailTower" | "ParallelVersus" | "ParallelTarget" | "TowerTarget" | "Follow")
 }
+
+/// through his eyes: how fast it turns, how far up and down, the frames to get there, and how high they are
+const LOOKS: (f32, f32, f32) = (0.04, 0.03, 1.2);
+const LOOKS_IN: f32 = 14.0;
+const EYES: f32 = 120.0;
+const WIDE_EYES: f32 = 48.0;
+
+/// the one of the levels that scroll by themselves
+const SCROLLS: &str = "Rail";
 
 /// the ones that also keep somebody else in the picture
 fn fighting(name: &str) -> bool {
@@ -375,7 +402,10 @@ pub fn run(system: &mut System) {
         }
     }
     let fight = system.freecam.boss != Boss::Same && odyssey::actor(system).and_then(|actor| current(system, actor)).is_some_and(|camera| fighting(&named(system, camera)));
+    let scrolls = system.freecam.waits && odyssey::actor(system).and_then(|actor| current(system, actor)).is_some_and(|camera| named(system, camera) == SCROLLS);
     let mode = match system.freecam.boss {
+        _ if system.freecam.eyes.is_some() && system.freecam.mode == Mode::Off => Mode::Free,
+        _ if scrolls && system.freecam.mode == Mode::Off => Mode::Free,
         Boss::Above if fight => if system.freecam.mode == Mode::Off { Mode::Free } else { system.freecam.mode },
         Boss::Own if fight => Mode::Off,
         _ => system.freecam.mode,
@@ -404,9 +434,10 @@ pub fn run(system: &mut System) {
     if mode == Mode::Off || follow(system, &mut state).is_none() {
         give_back(system, &mut state);
     }
+    eyes(system, &mut state);
     // the next level starts from its own view
     if mode == Mode::Off || odyssey::actor(system).is_none() {
-        state = FreeCamera { mode: state.mode, boss: state.boss, room: state.room, seen: state.seen, sees_far: state.sees_far, ..Default::default() };
+        state = FreeCamera { waits: state.waits, first_person: state.first_person, angle: state.angle, click: state.click, clicked: state.clicked, mode: state.mode, boss: state.boss, room: state.room, seen: state.seen, sees_far: state.sees_far, ..Default::default() };
     }
     system.freecam = state;
 }
@@ -450,6 +481,100 @@ impl FreeCamera {
     }
 }
 
+/// through Mario's eyes
+#[derive(Debug, Clone, Copy)]
+struct Eyes {
+    yaw: f32,
+    pitch: f32,
+    turning: [f32; 2],
+    /// 0 the camera's own place, 1 his eyes
+    way: f32,
+    leaves: bool,
+    /// the buttons held when it began
+    down: PadState,
+}
+
+/// before a frame, w/ what the player holds: the click begins and ends it, and while it lasts Mario stands still
+pub fn look(system: &mut System) {
+    let click = system.freecam.click && !system.freecam.clicked;
+    system.freecam.clicked = system.freecam.click;
+    if system.freecam.eyes.is_none() && !(click && system.freecam.first_person) {
+        return;
+    }
+    let input = system.services.hid.input;
+    let still = stands(system);
+    let Some(eyes) = system.freecam.eyes else {
+        let Some((x, z)) = odyssey::actor(system).filter(|_| still).and_then(|actor| looking(system, actor)) else { return };
+        system.freecam.eyes = Some(Eyes { yaw: x.atan2(z), pitch: 0.0, turning: [0.0; 2], way: 0.0, leaves: false, down: input.buttons });
+        log::debug!("free camera: through Mario's eyes");
+        return look(system);
+    };
+    let mut eyes = eyes;
+    let new = input.buttons - eyes.down;
+    eyes.down = input.buttons;
+    eyes.leaves |= !still || click && eyes.way > 0.0 || new.intersects(PadState::A | PadState::B | PadState::START) || !system.freecam.first_person;
+    if !eyes.leaves {
+        let axis = |v: f32| if v.abs() < 0.15 { 0.0 } else { ((v.abs() - 0.15) / 0.85).min(1.0).powf(1.5) * v.signum() };
+        let push = [axis(input.c_stick_x) + axis(input.circle_x), axis(input.c_stick_y) + axis(input.circle_y)].map(|v| v.clamp(-1.0, 1.0));
+        for (turning, goal) in eyes.turning.iter_mut().zip([push[0] * LOOKS.0, push[1] * LOOKS.1]) {
+            *turning += (goal - *turning) * 0.25;
+        }
+        eyes.yaw += eyes.turning[0];
+        eyes.pitch = (eyes.pitch + eyes.turning[1]).clamp(-LOOKS.2, LOOKS.2);
+        // the pause menu opens like always
+        system.services.hid.input = InputState { buttons: PadState::empty(), circle_x: 0.0, circle_y: 0.0, c_stick_x: 0.0, c_stick_y: 0.0, ..input };
+    }
+    eyes.way = (eyes.way + if eyes.leaves { -1.0 / LOOKS_IN } else { 1.0 / LOOKS_IN }).clamp(0.0, 1.0);
+    system.freecam.eyes = (!eyes.leaves || eyes.way > 0.0).then_some(eyes);
+}
+
+/// is he on the ground and nothing going on?
+fn stands(system: &mut System) -> bool {
+    let Some((_, ground, name)) = odyssey::player(system) else { return false };
+    if system.memory.read8(ground) != 1 || system.odyssey.wins().is_some() || system.snapshot.busy() {
+        return false;
+    }
+    // only where the camera is one that can be taken over
+    let Some(camera) = odyssey::actor(system).and_then(|actor| current(system, actor)) else { return false };
+    let name_ = named(system, camera);
+    if !(playing(&name_) || system.freecam.waits && name_ == SCROLLS) {
+        return false;
+    }
+    let move_ = odyssey::called(system, name);
+    ["Wait", "Move", "Land", "Run", "Walk", "Dash", "Brake", "Turn"].iter().any(|own| move_.starts_with(own))
+}
+
+/// the picture from where his eyes are, on top of what the camera does by itself
+fn eyes(system: &mut System, state: &mut FreeCamera) -> Option<()> {
+    let Some(eyes) = state.eyes.filter(|_| state.taken.is_some()) else {
+        if let Some((at, own)) = state.angle.take().filter(|&(at, _)| mapped(system, at)) {
+            system.memory.write32(at, own.to_bits());
+        }
+        return None;
+    };
+    let (camera, _) = state.taken?;
+    let (block, ..) = odyssey::player(system)?;
+    let mario = read(system, block);
+    let dir = [eyes.yaw.sin() * eyes.pitch.cos(), eyes.pitch.sin(), -eyes.yaw.cos() * eyes.pitch.cos()];
+    let ease = eyes.way * eyes.way * (3.0 - 2.0 * eyes.way);
+    let at = system.memory.read32(camera + ANGLE);
+    if mapped(system, at) {
+        let own = match state.angle {
+            Some((was, own)) if was == at => own,
+            _ => f32::from_bits(system.memory.read32(at)),
+        };
+        if (5.0..=90.0).contains(&own) {
+            state.angle = Some((at, own));
+            system.memory.write32(at, (own + (WIDE_EYES.max(own) - own) * ease).to_bits());
+        }
+    }
+    let head = [mario[0] + dir[0] * 20.0, mario[1] + EYES, mario[2] + dir[2] * 20.0];
+    let (from, to) = (read(system, camera + 0x14), read(system, camera + 0x20));
+    write(system, camera + 0x14, std::array::from_fn(|i| from[i] + (head[i] - from[i]) * ease));
+    write(system, camera + 0x20, std::array::from_fn(|i| to[i] + (head[i] + dir[i] * 500.0 - to[i]) * ease));
+    Some(())
+}
+
 fn follow(system: &mut System, state: &mut FreeCamera) -> Option<()> {
     let actor = odyssey::actor(system)?;
     let (block, ground, _) = odyssey::player(system)?;
@@ -472,7 +597,7 @@ fn follow(system: &mut System, state: &mut FreeCamera) -> Option<()> {
             log::info!("free camera: {name:?}, a {table:06X}");
             state.seen.clone_from(&name);
         }
-        if !playing(&name) || system.memory.read32(table + 4 * (FUNCTIONS - 1)) >> 20 == 0 {
+        if !(playing(&name) || state.waits && name == SCROLLS) || system.memory.read32(table + 4 * (FUNCTIONS - 1)) >> 20 == 0 {
             state.waited = 0;
             return None;
         }
@@ -578,6 +703,42 @@ fn follow(system: &mut System, state: &mut FreeCamera) -> Option<()> {
         }
         if room >= ENOUGH.min(length(away)) {
             break;
+        }
+    }
+    // a wall right behind it that stays, like on the ledges round a tower: it swings to the nearest side w/ room, unless the
+    // player is turning it
+    state.tight = if best.0 > 0 && state.rest > 30 && !state.fight && state.front.is_none() { state.tight + 1 } else { 0 };
+    if state.tight % TIGHT == TIGHT - 1 {
+        let (own, here) = (state.yaw, best.1);
+        let mut side = None;
+        for step in 1..=9 {
+            for off in [step as f32, -(step as f32)].map(|step| step * 0.35) {
+                state.yaw = own + off;
+                let away = state.away(state.tilt);
+                let long = length(away);
+                let room = state.room(system, collider, away) * long;
+                if side.is_none() && room > here * 1.2 && room > long * 0.75 {
+                    side = Some(own + off);
+                }
+            }
+            if side.is_some() {
+                break;
+            }
+        }
+        state.yaw = own;
+        if let Some(side) = side {
+            log::debug!("free camera: no room behind Mario, swings {:.0} degrees", (side - own).to_degrees());
+            state.swing = Some(side);
+        }
+    }
+    if state.rest == 0 || state.fight {
+        state.swing = None;
+    }
+    if let Some(side) = state.swing {
+        let off = between(state.yaw, side);
+        state.yaw += (off * 0.07).clamp(-TURN, TURN);
+        if off.abs() < 0.03 {
+            state.swing = None;
         }
     }
     let goal = best.0 as f32 * RISE;

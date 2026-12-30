@@ -89,8 +89,9 @@ impl Pipes {
         if let Some(shows) = self.beside(system, page, at, now) {
             return shows;
         }
-        let pounds = matches!(now, "HipDrop" | "HipDropLand");
-        if now == "HipDrop" {
+        // the same under water, there the game calls it something else
+        let pounds = matches!(now, "HipDrop" | "HipDropLand" | "SwimHipDrop" | "SwimHipDropLand");
+        if matches!(now, "HipDrop" | "SwimHipDrop") {
             for pipe in pipes(system) {
                 if system.memory.read8(pipe + SIDE) != 0 || system.memory.read8(pipe + CLOSED) != 0 || system.memory.read32(pipe + OTHER) == 0 {
                     continue;
@@ -104,7 +105,7 @@ impl Pipes {
                 }
             }
         }
-        if !pounds && now.starts_with("Dokan") && (before.starts_with("HipDrop") || before == "Rolling") {
+        if !pounds && now.starts_with("Dokan") && (before.starts_with("HipDrop") || before.starts_with("SwimHipDrop") || before == "Rolling") {
             let pipe = pipes(system).into_iter().find(|&pipe| system.memory.read32(pipe + MARIO) != 0 && keeper(system, pipe).is_some_and(|phase| phase == READY || phase == IN))?;
             let side = system.memory.read8(pipe + SIDE) != 0;
             log::debug!("pipes: in at once, {pipe:x}{}", if side { " in a wall" } else { "" });

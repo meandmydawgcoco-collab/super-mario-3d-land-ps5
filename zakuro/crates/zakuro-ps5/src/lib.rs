@@ -331,7 +331,9 @@ impl Extras for Land {
                 }
             }
         }
+        system.freecam.click = false;
         if matches!(self.place, Some(land::Place::Level { .. })) {
+            system.freecam.click = buttons & button::L3 != 0 && !self.menu.open;
             // the D-pad turns the camera a step at a time, the only way on a 3DS: the right stick does it too
             let turn = match self.display.camera {
                 // the free camera has the stick, and turns it its own way
@@ -432,7 +434,13 @@ impl Extras for Land {
             self.fps_since = Some(Instant::now());
         }
         let level = matches!(self.place, Some(land::Place::Level { .. }));
-        self.menu.shown = if level { system.shown() } else { Default::default() };
+        self.menu.shown = if level {
+            system.shown()
+        } else if self.place == Some(land::Place::Map) {
+            system.shown_on_map()
+        } else {
+            Default::default()
+        };
         if self.menu.open {
             self.menu.rows = self.rows(system, self.menu.tab);
             self.menu.place = self.whereabouts();
@@ -584,8 +592,11 @@ impl Land {
                 Row::new("Right stick turns the camera", Some(["Off", "On", "On, inverted"][usize::from(self.display.camera).min(2)].to_owned()), "The 3DS game only had the D-pad for this. The D-pad still works."),
                 Row::new("L2 and R2 use the spare item", on(self.display.item_button), "Instead of touching it. The touchpad works too."),
                 Row::new("Swap L1/R1 and L2/R2", on(self.display.swap), "L2 and R2 crouch, L1 and R1 use the spare item. In the menu nothing changes."),
-                Row::new("Vibration (test)", on(self.display.vibration), "Not proven safe yet: an older test once made the whole PS5 crash. Save first, and leave it off if you're not testing. Shakes for hits, hard landings, enemies, the checkpoint, the goal, Bowser and buried moons."),
-            ],
+                Row::new("Vibration", on(self.display.vibration), "New, and tried on one PS5 so far. If the PS5 ever acts up with it, leave it off. Shakes for hits, hard landings, enemies, the checkpoint, the goal, Bowser and buried moons."),
+            ]
+            .into_iter()
+            .skip(self.no_run_button())
+            .collect(),
             menu::ODYSSEY if !odyssey::fits(system) => Vec::new(),
             menu::ODYSSEY => switches::items(self.display.open, false)
                 .into_iter()
@@ -619,6 +630,11 @@ impl Land {
                 .map(|row| Row::new(row.label, Some(row.choices[usize::from(app(row.key)).min(row.choices.len() - 1)].to_owned()), row.note))
                 .collect(),
         }
+    }
+
+    /// rows the menu leaves out: w/ Odyssey's moves only the stick says how fast he runs, there's no button for it
+    fn no_run_button(&self) -> usize {
+        usize::from(self.display.moves != 0)
     }
 
     /// does what the menu was asked: confirm on a row (step 0) or left and right on it
@@ -670,7 +686,7 @@ impl Land {
                 }
             }
             menu::CONTROLS => {
-                match row {
+                match row + self.no_run_button() {
                     0 => self.display.always_run = !self.display.always_run,
                     1 => self.display.camera = cycle(usize::from(self.display.camera), 3) as u8,
                     2 => self.display.item_button = !self.display.item_button,

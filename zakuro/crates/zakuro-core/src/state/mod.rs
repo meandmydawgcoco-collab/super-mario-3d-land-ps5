@@ -242,6 +242,7 @@ impl System {
         // and a map that leads somewhere else knows how it was
         self.rooms = crate::rooms::Rooms::from_words(&rooms);
         self.moons.loaded();
+        self.hold.loaded();
         self.gates.loaded();
         self.timer.loaded();
         self.ghost.loaded();

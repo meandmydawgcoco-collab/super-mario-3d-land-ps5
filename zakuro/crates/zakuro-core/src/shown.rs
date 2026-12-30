@@ -46,6 +46,8 @@ pub struct Shown {
     pub bubble: Option<Bubble>,
     /// the fastest run so far, and where it is on the map
     pub ghost: Option<Bubble>,
+    /// on the world map: what opens there, and for how many moons
+    pub gates: Option<crate::gates::Here>,
     pub ghost_at: Option<[f32; 3]>,
     /// left is right: the map has to turn too
     pub mirror: bool,
@@ -55,17 +57,23 @@ pub struct Shown {
 
 impl Shown {
     pub fn any(&self) -> bool {
-        self.health.is_some() || self.medals.is_some() || self.moons.is_some() || self.map.is_some() || self.clock.is_some() || self.bubble.is_some() || self.ghost.is_some() || self.snapshot.is_some()
+        self.gates.is_some() || self.health.is_some() || self.medals.is_some() || self.moons.is_some() || self.map.is_some() || self.clock.is_some() || self.bubble.is_some() || self.ghost.is_some() || self.snapshot.is_some()
     }
 }
 
 impl System {
+    /// what to show on the world map
+    pub fn shown_on_map(&self) -> Shown {
+        Shown { gates: self.gates.here(), ..Default::default() }
+    }
+
     /// what to show in a level now
     pub fn shown(&self) -> Shown {
         if let Some(age) = self.snapshot.age() {
             return Shown { snapshot: Some(age), ..Default::default() };
         }
         Shown {
+            gates: None,
             health: self.odyssey.health(),
             medals: self.medals.count(),
             moons: self.moons.count(),

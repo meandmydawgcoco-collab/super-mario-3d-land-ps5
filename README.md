@@ -55,9 +55,10 @@ The extras are in five lists that open and close: Moves and Cappy, Power Moons, 
 | **Camera with bosses** | The same as everywhere, from above, or the game's own: for Boom Boom, Pom Pom and Bowser |
 | **Power Moons** | With **Real Odyssey**. Three to five in every level, 351 in all, shaped like the ones in your files and each with its own title. Mario or Cappy takes them. Works from the next start of the game |
 | **Buried moons** | From World 2 on, most levels have a moon under the ground. A signal gets quicker the nearer Mario is, and he looks around for it. Ground pound on the spot |
-| **Moons open the gates** | Levels locked behind Star Medals also open with that many Power Moons |
+| **Moons open the gates** | Levels locked behind Star Medals also open with that many Power Moons. The world map shows how many each one needs |
 | **Odyssey health** | With **Real Odyssey**. Three hits like in Odyssey, no small Mario and no power-ups. A coin gives one back, a power-up all three. 50 levels hide a Life-Up Heart, and with it there are six. The star still makes Mario invincible |
 | **Bubble rescue** | A fall into a pit costs one heart (or the power-up), and a bubble carries Mario back to safe ground. Lava is still lava |
+| **Through Mario's eyes** | Click the left stick to look around the way Mario sees it, click again to go back |
 | **Mini map** | The level around Mario from above: its ground, coins, Star Medals, moons, enemies, pipes and flags |
 | **Speedrun timer** | Times every level to the flagpole and keeps your best time |
 | **Ghost of the best run** | Your fastest run through a level comes along as a ghost, from the second time on |
@@ -66,8 +67,10 @@ The extras are in five lists that open and close: Moves and Cappy, Power Moons, 
 | **Moon gravity** | Mario jumps and falls like in the Moon Kingdom |
 | **Night** | The sun is down in every level |
 | **Super speed** | With the Odyssey moves on. Mario runs almost twice as fast |
+| **No autoscrolling** | Levels that move on by themselves wait for Mario |
 | **Mirror mode** | Every level the other way round, left is right |
 | **Cappy** | Off keeps the cap on Mario's head, all the other moves stay |
+| **Homing throw** | A second throw sends Cappy after the nearest enemy. Off by default, so he flies where you aim |
 | **Captures** | With **Real Odyssey**. Throw Cappy at a Goomba, Paragoomba, Bullet Bill, Banzai Bill or Cheep Cheep and Mario takes it over: Goombas stack, Paragoombas and bills fly, Cheep Cheeps swim. Crouch lets go |
 | **Quicker pipes** | Roll or ground pound into a pipe to go straight in |
 | **Odyssey sounds** | Mario's moves, Cappy, pipes and water sound like in Odyssey. Needs `SoundData` in your files |

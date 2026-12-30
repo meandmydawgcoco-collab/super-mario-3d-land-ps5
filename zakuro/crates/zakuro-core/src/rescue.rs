@@ -12,6 +12,10 @@ const DEADLY: u32 = 0x0026_D26C;
 const DEADLY_IS: u32 = 0xE92D_4070;
 /// how far under Mario it's asked for, so he's caught before the game takes him
 const BELOW: f32 = 190.0;
+/// how far the bubble itself stays away from one on its way, and how much higher it goes to do that
+const AWAY: f32 = 110.0;
+const HIGHER: f32 = 250.0;
+const HIGHEST: f32 = 3000.0;
 /// places kept, steps on the ground before one counts, and how far apart they are
 const KEPT: usize = 24;
 const STOOD: u32 = 8;
@@ -38,6 +42,8 @@ struct Flight {
     to: V,
     steps: u32,
     long: u32,
+    /// how high its way bends
+    arch: f32,
     /// steps since it burst
     burst: Option<u32>,
 }
@@ -95,19 +101,36 @@ impl Rescue {
             return;
         }
         if self.spots.len() >= KEPT {
-            self.spots.remove(0);
+            // where the level begins stays: the later ones may all be platforms that fall
+            self.spots.remove(1);
         }
         log::trace!("rescue: {at:.0?} is safe");
         self.spots.push(at);
     }
 
+    /// where the level begins is the first place, before he has stood anywhere for long
+    pub fn begins(&mut self, at: V) {
+        if self.spots.is_empty() {
+            self.spots.push(at);
+        }
+    }
+
     /// would the game take him now?
     pub fn deadly(system: &mut System, page: u32, at: V) -> bool {
+        Rescue::kills(system, page, [at[0], at[1] - BELOW, at[2]])
+    }
+
+    /// or is there lava under him?
+    pub fn lost(&mut self, system: &mut System, page: u32, collider: u32, at: V) -> bool {
+        Rescue::deadly(system, page, at) || self.walls.around(system, collider, [at[0], at[1] - 80.0, at[2]], 200.0).lava([at[0], at[1] + 40.0, at[2]], [0.0, -40.0 - BELOW, 0.0])
+    }
+
+    fn kills(system: &mut System, page: u32, at: V) -> bool {
         if page == 0 || system.memory.read32(DEADLY) != DEADLY_IS {
             return false;
         }
         let place = page + 0xFF0;
-        for (i, v) in [at[0], at[1] - BELOW, at[2]].into_iter().enumerate() {
+        for (i, v) in at.into_iter().enumerate() {
             system.memory.write32(place + 4 * i as u32, v.to_bits());
         }
         let is = system.call_guest(DEADLY, &[place], 200_000);
@@ -115,7 +138,7 @@ impl Rescue {
     }
 
     /// the bubble closes around him, if there's a place to take him to
-    pub fn catch(&mut self, system: &mut System, collider: u32, at: V) -> bool {
+    pub fn catch(&mut self, system: &mut System, page: u32, collider: u32, at: V) -> bool {
         // ground all around is best, the way Odyssey moves its place away from an edge
         let mut fallback = None;
         let mut best = None;
@@ -135,9 +158,18 @@ impl Rescue {
             return false;
         };
         let to = [to[0], to[1] + OVER, to[2]];
-        self.fly = Some(Flight { from: at, to, steps: 0, long: (far(at, to) / 38.0).clamp(24.0, 75.0) as u32, burst: None });
+        let mut fly = Flight { from: at, to, steps: 0, long: (far(at, to) / 38.0).clamp(24.0, 75.0) as u32, arch: 90.0, burst: None };
+        // over all the pits on the way, or the game would take him out of the bubble
+        while fly.arch < HIGHEST {
+            let ways = (CLOSES + 3..CLOSES + fly.long).step_by(3).map(|steps| Flight { steps, ..fly }.at()).collect::<Vec<_>>();
+            if !ways.into_iter().any(|at| Rescue::kills(system, page, [at[0], at[1] - AWAY, at[2]])) {
+                break;
+            }
+            fly.arch += HIGHER;
+        }
+        self.fly = Some(fly);
         self.stood = 0;
-        log::debug!("rescue: from {at:.0?} to {to:.0?}, {} places known", self.spots.len());
+        log::debug!("rescue: from {at:.0?} to {to:.0?}, {:.0} over them, {} places known", fly.arch, self.spots.len());
         true
     }
 
@@ -171,8 +203,9 @@ impl Flight {
         let part = part.min(1.0);
         // up first, then over there
         let across = part * part * (3.0 - 2.0 * part);
-        let up = 1.0 - (1.0 - part).powi(3);
-        let rise = (self.steps.min(CLOSES) as f32) * 2.0 + (part * std::f32::consts::PI).sin() * 90.0;
+        // and down only once it's there
+        let up = if self.to[1] > self.from[1] { 1.0 - (1.0 - part).powi(3) } else { part.powi(3) };
+        let rise = (self.steps.min(CLOSES) as f32) * 2.0 + (part * std::f32::consts::PI).sin().max(0.0).sqrt() * self.arch;
         [
             self.from[0] + (self.to[0] - self.from[0]) * across,
             self.from[1] + (self.to[1] - self.from[1]) * up + rise * (1.0 - part * part),
@@ -192,7 +225,7 @@ mod tests {
     /// it starts where he is, ends over the ground, and lets go of him there
     #[test]
     fn a_bubble_takes_him_there_and_bursts() {
-        let mut rescue = Rescue { fly: Some(Flight { from: [0.0, -900.0, 0.0], to: [500.0, 100.0, 0.0], steps: 0, long: 30, burst: None }), ..Default::default() };
+        let mut rescue = Rescue { fly: Some(Flight { from: [0.0, -900.0, 0.0], to: [500.0, 100.0, 0.0], steps: 0, long: 30, arch: 90.0, burst: None }), ..Default::default() };
         let (mut last, mut shown) = ([0.0, -900.0, 0.0], Vec::new());
         loop {
             match rescue.step(false) {

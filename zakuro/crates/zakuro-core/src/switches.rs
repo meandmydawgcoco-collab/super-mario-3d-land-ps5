@@ -27,9 +27,10 @@ const fn one(key: &'static str, group: usize, name: &'static str, files: bool, s
     Switch { key, group, name, about, files, start }
 }
 
-pub const SWITCHES: [Switch; 20] = [
+pub const SWITCHES: [Switch; 23] = [
     one("odyssey_cappy", 0, "Cappy", false, true, "Off keeps the cap on Mario's head, all the other moves stay."),
     one("cappy_collects", 0, "Cappy collects", false, true, "On, Cappy brings back the coins, Star Medals and items he flies through. Off, only Mario collects them. Blocks and enemies he hits either way."),
+    one("cappy_homing", 0, "Homing throw", false, false, "Throw again while Cappy is out and he goes after the nearest enemy. Off, he flies where Mario throws him and nowhere else."),
     one("odyssey_every_powerup", 0, "Cappy with every power-up", false, false, "Cappy also goes with fire, Tanooki, boomerang and the rest. While Mario has one of those, one button throws Cappy and the other stays the power-up's."),
     one("captures", 0, "Captures", true, false, "Throw Cappy at a Goomba, Paragoomba, Bullet Bill or Cheep Cheep and Mario takes it over. Goombas stack when they land on each other. Crouch lets go."),
     one("odyssey_pipes", 0, "Quicker pipes", false, false, "Rolling or ground pounding into a pipe goes straight in, like in Odyssey."),
@@ -43,10 +44,12 @@ pub const SWITCHES: [Switch; 20] = [
     one("speedrun_timer", 3, "Speedrun timer", false, false, "Times every level to the flagpole and keeps the best one. Pauses don't count."),
     one("ghost_run", 3, "Ghost of the best run", false, false, "Mario's fastest run through a level comes along as a ghost, from the second time on. Beat it to the flagpole."),
     one("snapshot_mode", 3, "Snapshot mode", false, false, "Down on the D-pad stops the game for a picture from anywhere, like in Odyssey. Sticks move and turn, L and R zoom, left and right tilt, X starts over, B goes on."),
+    one("first_person", 3, "Through Mario's eyes", false, true, "Click the left stick to look around the way Mario sees it. Click again and he's off. On a keyboard it's V."),
     one("daredevil", 4, "Daredevil", false, false, "One hit and it's over, whatever Mario has on. No bubble comes for him either."),
     one("moon_gravity", 4, "Moon gravity", false, false, "Mario jumps and falls like in the Moon Kingdom. Everybody else stays on the ground."),
     one("night", 4, "Night", false, false, "The sun is down in every level. Mind the edges."),
     one("super_speed", 4, "Super speed", false, false, "Mario runs almost twice as fast. The edges come almost twice as fast too."),
+    one("no_autoscroll", 4, "No autoscrolling", false, false, "Levels that move on by themselves wait for Mario instead. Take in the view, there's no rush."),
     one("mirror_mode", 4, "Mirror mode", false, false, "Every level the other way round: left is right, and nothing is where Mario remembers it."),
 ];
 
@@ -92,6 +95,7 @@ impl Switches {
             sounds: self.on("odyssey_sounds"),
             suits: self.on("odyssey_every_powerup"),
             collects: self.on("cappy_collects"),
+            homing: self.on("cappy_homing"),
             hearts: self.on("odyssey_health"),
             moons: self.on("odyssey_moons"),
             buried: self.on("buried_moons"),
@@ -105,6 +109,8 @@ impl Switches {
         system.snapshot.enabled = self.on("snapshot_mode");
         system.night = self.on("night");
         system.mirror = self.on("mirror_mode");
+        system.freecam.first_person = self.on("first_person");
+        system.freecam.waits = self.on("no_autoscroll");
         system.ghost.enabled = self.on("ghost_run");
         system.timer.follow = self.on("ghost_run");
         system.gates.enabled = self.on("odyssey_moons") && self.on("moon_gates");

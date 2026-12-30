@@ -25,6 +25,7 @@ pub mod timer;
 pub mod ghost;
 pub mod snapshot;
 pub mod shown;
+pub mod hold;
 pub mod moons;
 mod hits;
 mod walls;
@@ -197,6 +198,7 @@ pub struct System {
     pub rooms: rooms::Rooms,
     pub gates: gates::Gates,
     pub moons: moons::Moons,
+    pub hold: hold::Hold,
     pub minimap: minimap::MiniMap,
     pub timer: timer::Timer,
     pub snapshot: snapshot::Snapshot,
@@ -327,6 +329,7 @@ impl System {
             rooms: Default::default(),
             gates: Default::default(),
             moons: Default::default(),
+            hold: Default::default(),
             minimap: Default::default(),
             timer: Default::default(),
             snapshot: Default::default(),
@@ -410,6 +413,9 @@ impl System {
         let mut snapshot = std::mem::take(&mut self.snapshot);
         snapshot.frame(self);
         self.snapshot = snapshot;
+        if odyssey::fits(self) {
+            freecam::look(self);
+        }
         let input = self.services.hid.input;
         self.idle_interrupted(false);
         services::hid::update(self, input);
@@ -445,6 +451,7 @@ impl System {
             gates.frame(self, moons.total(self));
             self.gates = gates;
             self.moons = moons;
+            hold::run(self);
         }
         freecam::run(self);
         // run up to the boundary step() would end the frame at and end it here once,

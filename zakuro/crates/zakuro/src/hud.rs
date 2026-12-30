@@ -21,6 +21,9 @@ pub fn all(ctx: &egui::Context, top: Rect, shown: &Shown, layout: zakuro_gpu::Sc
     if let Some(age) = shown.snapshot {
         return snapshot(ctx, top, age);
     }
+    if let Some(here) = &shown.gates {
+        return gates(ctx, top, here);
+    }
     if let Some(bubble) = shown.bubble {
         self::bubble(ctx, top, bubble);
     }
@@ -323,18 +326,44 @@ fn pop(taken: Option<(usize, u32)>, which: usize) -> f32 {
     taken.filter(|(one, age)| *one == which && *age < 24).map_or(1.0, |(_, age)| 1.0 + 0.9 * (1.0 - age as f32 / 24.0) * (age as f32 / 4.0).min(1.0))
 }
 
-/// the level's three Star Medals under the coins, which the game shows on its bottom screen
+/// on the world map: the levels of that world that open for moons, under its name
+fn gates(ctx: &egui::Context, top: Rect, here: &zakuro_core::gates::Here) {
+    let one = top.height() / 720.0;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("gates"))).with_clip_rect(top);
+    let (gold, edge) = (Color32::from_rgb(255, 214, 40), Color32::from_rgb(150, 96, 0));
+    for (i, (name, needs)) in here.gates.iter().enumerate() {
+        let open = here.moons >= *needs;
+        let pill = Rect::from_min_size(top.left_top() + vec2(28.0, 104.0 + 56.0 * i as f32) * one, vec2(316.0, 48.0) * one);
+        painter.rect_filled(pill, 24.0 * one, Color32::from_black_alpha(if open { 90 } else { 150 }));
+        moon(&painter, pill.left_center() + vec2(178.0, 0.0) * one, 17.0 * one, gold, edge);
+        let count = if open { "open".to_owned() } else { format!("{}/{needs}", here.moons) };
+        line(&painter, pill.left_center() + vec2(250.0, 0.0) * one, &count, 27.0 * one, 1.0);
+        line(&painter, pill.left_center() + vec2(84.0, 0.0) * one, name, 27.0 * one, if open { 0.7 } else { 1.0 });
+    }
+}
+
+/// the level's three Star Medals under the coins, a small copy of the counter on the game's bottom screen: a piece of its
+/// green bar, dashed rings, and the gold coins in them that Mario has
 fn medals(ctx: &egui::Context, top: Rect, count: Medals) {
     let one = top.height() / 720.0;
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("medals"))).with_clip_rect(top);
+    let bar = Rect::from_min_size(top.left_top() + vec2(16.0, 96.0) * one, vec2(204.0, 64.0) * one);
+    painter.rect_filled(bar, 14.0 * one, Color32::from_rgba_unmultiplied(82, 235, 82, 225));
+    painter.rect_stroke(bar, 14.0 * one, Stroke::new(3.0 * one, Color32::from_rgb(30, 130, 40)), egui::StrokeKind::Inside);
     for (i, &found) in count.found.iter().enumerate() {
-        let (middle, size) = (top.left_top() + vec2(52.0 + 62.0 * i as f32, 128.0) * one, 23.0 * one * pop(count.taken, i));
+        let (middle, size) = (top.left_top() + vec2(52.0 + 66.0 * i as f32, 128.0) * one, 23.0 * one * pop(count.taken, i));
         if found {
-            painter.circle(middle, size, Color32::from_rgb(255, 200, 30), Stroke::new(size * 0.17, Color32::from_rgb(150, 90, 0)));
-            star(&painter, middle, size * 0.72, Color32::from_rgb(255, 250, 215));
+            painter.circle(middle, size, Color32::from_rgb(255, 214, 40), Stroke::new(size * 0.16, Color32::from_rgb(120, 78, 0)));
+            painter.circle_stroke(middle, size * 0.8, Stroke::new(size * 0.09, Color32::from_rgb(255, 246, 170)));
+            star(&painter, middle, size * 0.62, Color32::from_rgb(255, 252, 225));
         } else {
-            painter.circle(middle, size, Color32::from_black_alpha(70), Stroke::new(size * 0.13, Color32::from_rgba_unmultiplied(255, 255, 255, 150)));
-            star(&painter, middle, size * 0.6, Color32::from_rgba_unmultiplied(255, 255, 255, 70));
+            for dash in 0..12 {
+                let at = |part: f32| {
+                    let turn = (dash as f32 + part) * std::f32::consts::TAU / 12.0;
+                    middle + vec2(turn.cos(), turn.sin()) * size
+                };
+                painter.line_segment([at(0.0), at(0.6)], Stroke::new(size * 0.17, Color32::from_rgb(20, 20, 20)));
+            }
         }
     }
 }
@@ -344,7 +373,7 @@ fn moons(ctx: &egui::Context, top: Rect, count: Count, row: usize) {
     let one = top.height() / 720.0;
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("moons"))).with_clip_rect(top);
     for (i, &found) in count.found.iter().take(count.of).enumerate() {
-        let middle = top.left_top() + vec2(52.0 + 62.0 * i as f32, 128.0 + 64.0 * row as f32) * one;
+        let middle = top.left_top() + vec2(52.0 + 62.0 * i as f32, 128.0 + 68.0 * row as f32) * one;
         let (color, edge) = if found { (Color32::from_rgb(255, 214, 40), Color32::from_rgb(150, 96, 0)) } else { (Color32::from_black_alpha(70), Color32::from_rgba_unmultiplied(255, 255, 255, 150)) };
         moon(&painter, middle, 22.0 * one * pop(count.taken, i), color, edge);
     }
