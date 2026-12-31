@@ -487,14 +487,14 @@ impl Menus {
                     ui.add_space(4.0);
                     ui.label("Mario moves like in Odyssey (beta)");
                     let (mut new_moves, mut new_camera) = (usize::from(moves), usize::from(camera));
-                    let list = |ui: &mut egui::Ui, id: &str, now: &mut usize, all: [&str; 3]| {
-                        egui::ComboBox::from_id_salt(id).width(192.0).selected_text(all[(*now).min(2)]).show_ui(ui, |ui| {
+                    let list = |ui: &mut egui::Ui, id: &str, now: &mut usize, all: &[&str]| {
+                        egui::ComboBox::from_id_salt(id).width(192.0).selected_text(all[(*now).min(all.len() - 1)]).show_ui(ui, |ui| {
                             for (i, name) in all.iter().enumerate() {
                                 ui.selectable_value(now, i, *name);
                             }
                         });
                     };
-                    list(ui, "odyssey moves", &mut new_moves, crate::pad_panel::MOVES);
+                    list(ui, "odyssey moves", &mut new_moves, &crate::pad_panel::MOVES);
                     if new_moves == 2 && wide(ui, "Pick the Odyssey files...") {
                         actions.push(Action::ChooseOdysseyFiles);
                     }
@@ -503,7 +503,7 @@ impl Menus {
                         use zakuro_core::switches::{GROUPS, SWITCHES};
                         for (group, (name, about)) in GROUPS.iter().enumerate() {
                             egui::CollapsingHeader::new(*name).id_salt(("extras", group)).show(ui, |ui| {
-                                for (which, switch) in SWITCHES.iter().enumerate().filter(|(_, switch)| switch.group == group) {
+                                for (which, switch) in SWITCHES.iter().enumerate().filter(|(_, switch)| switch.group == group && switch.ready()) {
                                     let mut on = new_extras.at(which);
                                     let real = !switch.files || new_moves == 2;
                                     let hint = if real { switch.about.to_owned() } else { format!("Only with the moves on Real Odyssey. {}", switch.about) };
@@ -511,14 +511,20 @@ impl Menus {
                                         new_extras.set(which, on);
                                     }
                                 }
+                                if group == zakuro_core::switches::CHALLENGES {
+                                    let mut round = usize::from(new_extras.enemies());
+                                    ui.label(zakuro_core::switches::ENEMIES_NAME).on_hover_text(zakuro_core::switches::ENEMIES_ABOUT);
+                                    list(ui, "enemies", &mut round, &zakuro_core::crowd::ROUNDS);
+                                    new_extras.set_enemies(round as u8);
+                                }
                             }).header_response.on_hover_text(*about);
                         }
                     }
                     ui.label("Camera");
-                    list(ui, "free camera", &mut new_camera, crate::pad_panel::CAMERAS);
+                    list(ui, "free camera", &mut new_camera, &crate::pad_panel::CAMERAS);
                     let mut new_bosses = usize::from(bosses);
                     ui.label("Camera with bosses");
-                    list(ui, "boss camera", &mut new_bosses, crate::pad_panel::BOSS_CAMERAS);
+                    list(ui, "boss camera", &mut new_bosses, &crate::pad_panel::BOSS_CAMERAS);
                     if (new_moves, new_camera, new_bosses, &new_extras) != (usize::from(moves), usize::from(camera), usize::from(bosses), &extras) {
                         actions.push(Action::Odyssey(new_moves as u8, [new_camera as u8, new_bosses as u8], new_extras));
                     }

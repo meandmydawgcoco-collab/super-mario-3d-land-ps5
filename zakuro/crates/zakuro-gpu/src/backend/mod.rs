@@ -123,6 +123,21 @@ pub fn set_bottom_piece(piece: Option<BottomPiece>) {
     *BOTTOM_PIECE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = piece;
 }
 
+static COUNTER: std::sync::Mutex<Option<BottomPiece>> = std::sync::Mutex::new(None);
+static COUNTERS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// one more part of the bottom screen over the top one, for the next picture on, whatever the layout (as long as the bottom
+/// screen has a picture). says whether what shows the screens can do that at all
+pub fn set_counter(piece: Option<BottomPiece>) -> bool {
+    *COUNTER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = piece;
+    COUNTERS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub(crate) fn counter() -> Option<BottomPiece> {
+    COUNTERS.store(true, std::sync::atomic::Ordering::Relaxed);
+    *COUNTER.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 static BACKDROP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// the space around the screens filled w/ them blurred and darkened, out to the window's left and right edges, instead of black

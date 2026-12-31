@@ -22,13 +22,32 @@ pub fn all(ctx: &egui::Context, top: Rect, shown: &Shown, layout: zakuro_gpu::Sc
         return snapshot(ctx, top, age);
     }
     if let Some(here) = &shown.gates {
-        return gates(ctx, top, here);
+        gates(ctx, top, here);
+    }
+    if let Some(page) = &shown.claude {
+        claude(ctx, top, page);
+        if !matches!(page, zakuro_core::claude::Page::Going { seen, .. } if *seen < 1.0) {
+            return;
+        }
     }
     if let Some(bubble) = shown.bubble {
         self::bubble(ctx, top, bubble);
     }
     if let Some(ghost) = shown.ghost {
         self::ghost(ctx, top, ghost);
+    }
+    if let Some(view) = shown.guide {
+        guide(ctx, top, view);
+        if matches!(view, zakuro_core::guide::View::Open { .. }) {
+            return;
+        }
+    }
+    hints(ctx, top, &shown.hints, shown.hints_beside);
+    if let Some(words) = &shown.words {
+        said(ctx, top, words);
+        if words.dark > 0.0 {
+            return;
+        }
     }
     if let Some(count) = shown.moons {
         moon_name(ctx, top, count);
@@ -37,6 +56,9 @@ pub fn all(ctx: &egui::Context, top: Rect, shown: &Shown, layout: zakuro_gpu::Sc
             return;
         }
         buried(ctx, top, count);
+    }
+    if let Some((coins, paid)) = shown.coins {
+        purse(ctx, top, coins, paid);
     }
     if let Some(view) = &shown.map {
         map(ctx, top, view, layout == ScreenLayout::TopWithPiece, shown);
@@ -57,6 +79,49 @@ pub fn all(ctx: &egui::Context, top: Rect, shown: &Shown, layout: zakuro_gpu::Sc
 }
 
 /// what the buttons do, for a moment
+/// every move and how it's done, on paper over the paused game
+fn guide(ctx: &egui::Context, top: Rect, view: zakuro_core::guide::View) {
+    use zakuro_core::guide::{View, PAGES};
+    let one = top.height() / 720.0;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("guide"))).with_clip_rect(top);
+    let (paper, ink, red) = (Color32::from_rgb(255, 246, 226), Color32::from_rgb(58, 40, 30), Color32::from_rgb(214, 52, 44));
+    let plain = |at: Pos2, to: egui::Align2, text: &str, size: f32, color: Color32| painter.text(at, to, text, egui::FontId::proportional(size * one), color);
+    let (left, middle) = (egui::Align2::LEFT_CENTER, egui::Align2::CENTER_CENTER);
+    let button = |at: Pos2, name: &str, text: &str, color: Color32| {
+        painter.circle_filled(at, 18.0 * one, ink);
+        plain(at, middle, name, 23.0, paper);
+        plain(at + vec2(30.0, 0.0) * one, left, text, 25.0, color);
+    };
+    let View::Open { page: which, age } = view else {
+        let strip = Rect::from_min_size(top.left_bottom() + vec2(26.0, -78.0) * one, vec2(226.0, 52.0) * one);
+        painter.rect_filled(strip, 26.0 * one, paper);
+        button(strip.left_center() + vec2(28.0, 0.0) * one, "Y", "Action guide", ink);
+        return;
+    };
+    let page = &PAGES[which];
+    painter.rect_filled(top, 0.0, paper);
+    painter.rect_filled(Rect::from_min_size(top.min, vec2(top.width(), 112.0 * one)), 0.0, red);
+    plain(top.left_top() + vec2(50.0, 44.0) * one, left, page.name, 46.0, paper);
+    plain(top.left_top() + vec2(52.0, 88.0) * one, left, page.about, 24.0, Color32::from_rgb(255, 214, 200));
+    for i in 0..PAGES.len() {
+        let at = top.right_top() + vec2(-50.0 - 34.0 * (PAGES.len() - 1 - i) as f32, 56.0) * one;
+        if i == which { painter.circle_filled(at, 11.0 * one, paper) } else { painter.circle_stroke(at, 9.0 * one, Stroke::new(3.0 * one, paper)) };
+    }
+    for (i, (name, how)) in page.moves.iter().enumerate() {
+        // one after another they slide in
+        let seen = ((age as f32 - 2.0 * i as f32) / 10.0).clamp(0.0, 1.0);
+        let y = top.top() + (160.0 + 66.0 * i as f32) * one;
+        let x = top.left() + (50.0 - 40.0 * (1.0 - seen).powi(2)) * one;
+        plain(pos2(x, y), left, name, 31.0, red.gamma_multiply(seen));
+        plain(pos2(x + top.width() * 0.34, y), left, how, 27.0, ink.gamma_multiply(seen));
+        painter.line_segment([pos2(top.left() + 50.0 * one, y + 33.0 * one), pos2(top.right() - 50.0 * one, y + 33.0 * one)], Stroke::new(1.5 * one, ink.gamma_multiply(0.16)));
+    }
+    let low = top.bottom() - 40.0 * one;
+    button(pos2(top.left() + 68.0 * one, low), "B", "Back", ink);
+    button(pos2(top.right() - 290.0 * one, low), "L", "", ink);
+    button(pos2(top.right() - 244.0 * one, low), "R", "Turn the page", ink);
+}
+
 fn snapshot(ctx: &egui::Context, top: Rect, age: u32) {
     let seen = ((240.0 - age as f32) / 30.0).clamp(0.0, 1.0);
     if seen > 0.0 {
@@ -190,9 +255,10 @@ fn health(ctx: &egui::Context, top: Rect, health: Health) {
     let now = ctx.input(|input| input.time);
     // it comes in from the right when it wasn't there
     let id = egui::Id::new("health shown");
-    let (since, last) = ctx.data(|data| data.get_temp::<(f64, f64)>(id)).filter(|(_, last)| now - last < 0.5).unwrap_or((now, now));
-    let _ = last;
-    ctx.data_mut(|data| data.insert_temp(id, (since, now)));
+    // a picture that came late isn't one without it: it was in the last one drawn
+    let pass = ctx.cumulative_pass_nr();
+    let since = ctx.data(|data| data.get_temp::<(f64, f64, u64)>(id)).filter(|(_, last, drawn)| now - last < 0.5 || pass - drawn <= 1).map_or(now, |(since, ..)| since);
+    ctx.data_mut(|data| data.insert_temp(id, (since, now, pass)));
     let coming = (((now - since) * 60.0 / 20.0) as f32).clamp(0.0, 1.0);
     let coming = 1.0 - (1.0 - coming).powi(2);
 
@@ -321,6 +387,31 @@ fn star(painter: &egui::Painter, middle: Pos2, size: f32, color: Color32) {
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// what's left to find while he looks around: a moon or a medal in a dark ring, and how many steps it is to there
+fn hints(ctx: &egui::Context, top: Rect, hints: &[zakuro_core::spyglass::Hint], beside: [u32; 2]) {
+    let (one, half) = (top.height() / 720.0, top.height() / 2.0);
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("hints"))).with_clip_rect(top);
+    for hint in hints {
+        let middle = top.center() + vec2(hint.at.at[0], -hint.at.at[1]) * half;
+        let color = |r, g, b, a: f32| Color32::from_rgba_unmultiplied(r, g, b, (a * hint.at.seen) as u8);
+        painter.circle(middle, 25.0 * one, color(20, 20, 40, 165.0), Stroke::new(3.0 * one, color(255, 255, 255, 220.0)));
+        if hint.moon {
+            moon(&painter, middle + vec2(4.0, 0.0) * one, 13.0 * one, color(255, 214, 40, 255.0), color(150, 96, 0, 255.0));
+        } else {
+            star(&painter, middle, 17.0 * one, color(255, 214, 40, 255.0));
+        }
+        line(&painter, middle + vec2(0.0, 42.0) * one, &hint.far.to_string(), 21.0 * one, hint.at.seen);
+    }
+    // and how many are further left or right than the picture goes
+    for (side, count) in [(-1.0, beside[0]), (1.0, beside[1])].into_iter().filter(|(_, count)| *count > 0) {
+        let edge = if side < 0.0 { top.left_center() } else { top.right_center() };
+        let tip = edge - vec2(side * 18.0, 0.0) * one;
+        let back = tip - vec2(side * 24.0, 0.0) * one;
+        painter.add(egui::Shape::convex_polygon(vec![tip, back - vec2(0.0, 20.0) * one, back + vec2(0.0, 20.0) * one], Color32::WHITE, Stroke::new(3.0 * one, Color32::from_black_alpha(150))));
+        line(&painter, back - vec2(side * 24.0, 0.0) * one, &count.to_string(), 30.0 * one, 1.0);
+    }
+}
+
 /// bigger for a moment when it was just taken
 fn pop(taken: Option<(usize, u32)>, which: usize) -> f32 {
     taken.filter(|(one, age)| *one == which && *age < 24).map_or(1.0, |(_, age)| 1.0 + 0.9 * (1.0 - age as f32 / 24.0) * (age as f32 / 4.0).min(1.0))
@@ -346,6 +437,14 @@ fn gates(ctx: &egui::Context, top: Rect, here: &zakuro_core::gates::Here) {
 /// green bar, dashed rings, and the gold coins in them that Mario has
 fn medals(ctx: &egui::Context, top: Rect, count: Medals) {
     let one = top.height() / 720.0;
+    // the real one, the game's own counter off the bottom screen, w/ a frame around it
+    let real = Rect::from_min_size(top.left_top() + vec2(16.0, 92.0) * one, vec2(196.0, 73.5) * one);
+    let to = [(real.left() - top.left()) / top.width(), (real.top() - top.top()) / top.height(), real.width() / top.width(), real.height() / top.height()];
+    if zakuro_gpu::set_counter(Some(zakuro_gpu::BottomPiece { from: [113.0 / 320.0, 3.0 / 240.0, 96.0 / 320.0, 36.0 / 240.0], to })) {
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("medals"))).with_clip_rect(top);
+        painter.rect_stroke(real, 3.0 * one, Stroke::new(3.0 * one, Color32::from_black_alpha(120)), egui::StrokeKind::Outside);
+        return;
+    }
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("medals"))).with_clip_rect(top);
     let bar = Rect::from_min_size(top.left_top() + vec2(16.0, 96.0) * one, vec2(204.0, 64.0) * one);
     painter.rect_filled(bar, 14.0 * one, Color32::from_rgba_unmultiplied(82, 235, 82, 225));
@@ -390,6 +489,330 @@ fn line(painter: &egui::Painter, middle: Pos2, text: &str, size: f32, seen: f32)
     // a second time a hair further right: it's thicker that way
     painter.text(middle + vec2(size * 0.03, 0.0), egui::Align2::CENTER_CENTER, text, font.clone(), Color32::WHITE.gamma_multiply(seen));
     painter.text(middle, egui::Align2::CENTER_CENTER, text, font, Color32::WHITE.gamma_multiply(seen))
+}
+
+/// all of Mario's coins, where the game has its count of up to 99
+fn purse(ctx: &egui::Context, top: Rect, coins: u32, paid: Option<(u32, u32)>) {
+    let one = top.height() / 720.0;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("purse"))).with_clip_rect(top);
+    let pill = Rect::from_min_size(top.left_top() + vec2(10.0, 8.0) * one, vec2(236.0, 74.0) * one);
+    painter.rect_filled(pill, 37.0 * one, Color32::from_rgb(44, 34, 30));
+    let at = pill.left_center() + vec2(40.0, 0.0) * one;
+    painter.circle(at, 25.0 * one, Color32::from_rgb(255, 214, 40), Stroke::new(4.0 * one, Color32::from_rgb(150, 96, 0)));
+    painter.rect_filled(Rect::from_center_size(at, vec2(8.0, 26.0) * one), 4.0 * one, Color32::from_rgb(190, 130, 0));
+    line(&painter, pill.left_center() + vec2(148.0, 0.0) * one, &coins.to_string(), 48.0 * one, 1.0);
+    if let Some((cost, age)) = paid.filter(|(cost, _)| *cost > 0) {
+        let age = age as f32;
+        let seen = ((240.0 - age) / 30.0).clamp(0.0, 1.0);
+        line(&painter, pill.right_center() + vec2(62.0, -(age * 0.3).min(14.0)) * one, &format!("-{cost}"), 48.0 * one, seen);
+    }
+}
+
+/// Claude's mark: twelve rays from the middle
+fn mark(painter: &egui::Painter, middle: Pos2, size: f32, color: Color32) {
+    for i in 0..12 {
+        let turn = (i as f32 + 0.35) * std::f32::consts::TAU / 12.0;
+        let (out, side) = (vec2(turn.cos(), turn.sin()), vec2(-turn.sin(), turn.cos()));
+        let far = size * [1.0, 0.86, 0.95, 0.82][i % 4];
+        let ray = vec![middle - side * size * 0.05, middle + out * far - side * size * 0.10, middle + out * far * 1.04, middle + out * far + side * size * 0.10, middle + side * size * 0.05];
+        painter.add(egui::Shape::convex_polygon(ray, color, Stroke::NONE));
+    }
+    painter.circle_filled(middle, size * 0.22, color);
+}
+
+/// the Claude world on the level select: its tab, the page with its levels, and what covers the way in
+fn claude(ctx: &egui::Context, top: Rect, page: &zakuro_core::claude::Page) {
+    use zakuro_core::claude::{world, Page, PLACES, SIDE, WORLDS};
+    let one = top.height() / 720.0;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("claude"))).with_clip_rect(top);
+    let (coral, cream, ink) = (Color32::from_rgb(217, 119, 87), Color32::from_rgb(250, 244, 230), Color32::from_rgb(52, 38, 36));
+    let plain = |at: Pos2, anchor: egui::Align2, text: &str, size: f32, color: Color32| painter.text(at, anchor, text, egui::FontId::proportional(size * one), color);
+    let middle = egui::Align2::CENTER_CENTER;
+    let sky = |colors: [[u8; 3]; 3], seen: f32| {
+        let [above, below, _] = colors.map(|[r, g, b]| Color32::from_rgb(r, g, b).gamma_multiply(seen));
+        let mut mesh = egui::Mesh::default();
+        for (at, color) in [(top.left_top(), above), (top.right_top(), above), (top.right_bottom(), below), (top.left_bottom(), below)] {
+            mesh.colored_vertex(at, color);
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(mesh);
+    };
+    // each world's own sign: the drawer's mark, and a hat for the kingdoms
+    let night = Color32::from_rgb(62, 58, 84);
+    let sign = |which: usize, at: Pos2, size: f32, seen: f32| {
+        if which == 0 {
+            return mark(&painter, at, size, coral.gamma_multiply(seen));
+        }
+        if which == 2 {
+            // a big button with four holes
+            painter.circle_filled(at, size, Color32::from_rgb(70, 120, 214).gamma_multiply(seen));
+            painter.circle_stroke(at, size * 0.78, Stroke::new(size * 0.10, Color32::from_rgb(170, 200, 246).gamma_multiply(seen)));
+            for (x, y) in [(-0.26, -0.26), (0.26, -0.26), (0.26, 0.26), (-0.26, 0.26)] {
+                painter.circle_filled(at + vec2(x, y) * size, size * 0.13, night.gamma_multiply(seen));
+            }
+            return;
+        }
+        let (cloth, band) = (night.gamma_multiply(seen), Color32::from_rgb(244, 199, 92).gamma_multiply(seen));
+        painter.add(egui::epaint::EllipseShape::filled(at + vec2(0.0, size * 0.62), vec2(size * 1.15, size * 0.30), cloth));
+        painter.rect_filled(Rect::from_center_size(at - vec2(0.0, size * 0.12), vec2(size * 1.3, size * 1.45)), size * 0.18, cloth);
+        painter.rect_filled(Rect::from_center_size(at + vec2(0.0, size * 0.32), vec2(size * 1.3, size * 0.26)), 0.0, band);
+    };
+    match page {
+        Page::Tab { worlds } => {
+            let count = worlds.iter().filter(|there| **there).count();
+            let tab = Rect::from_min_size(top.left_bottom() + vec2(24.0, -92.0) * one, vec2(106.0 + 130.0 * count as f32, 60.0) * one);
+            painter.rect_filled(tab, 14.0 * one, cream);
+            painter.rect_stroke(tab, 14.0 * one, Stroke::new(4.0 * one, if worlds[0] { coral } else { night }), egui::StrokeKind::Inside);
+            for (i, which) in (0..3).filter(|&which| worlds[which]).enumerate() {
+                let at = tab.left_center() + vec2(40.0 + 130.0 * i as f32, 0.0) * one;
+                sign(which, at, 21.0 * one, 1.0);
+                plain(at + vec2(58.0, 0.0) * one, middle, &format!("- {}", which + 1), 36.0, ink);
+            }
+            painter.circle_filled(tab.right_center() - vec2(40.0, 0.0) * one, 19.0 * one, ink);
+            plain(tab.right_center() - vec2(40.0, 0.0) * one, middle, "X", 24.0, cream);
+        }
+        Page::Shop { picked, slide, age, coins, has, wearing, says, pictures } => {
+            use zakuro_core::outfit::OUTFITS;
+            // a tent of red and white stripes, a counter, and the outfits on a rail
+            painter.rect_filled(top, 0.0, Color32::from_rgb(255, 236, 206));
+            let stripes = 16;
+            for i in 0..stripes {
+                let wide = top.width() / stripes as f32;
+                let left = top.left() + wide * i as f32;
+                let color = if i % 2 == 0 { Color32::from_rgb(214, 60, 52) } else { cream };
+                painter.rect_filled(Rect::from_min_max(pos2(left, top.top()), pos2(left + wide + 1.0, top.top() + 92.0 * one)), 0.0, color);
+                painter.circle_filled(pos2(left + wide / 2.0, top.top() + 92.0 * one), wide / 2.0, color);
+            }
+            painter.line_segment([pos2(top.left(), top.top() + 182.0 * one), pos2(top.right(), top.top() + 182.0 * one)], Stroke::new(8.0 * one, Color32::from_rgb(150, 104, 66)));
+            painter.rect_filled(Rect::from_min_max(pos2(top.left(), top.bottom() - 176.0 * one), top.right_bottom()), 0.0, Color32::from_rgb(196, 138, 88));
+            painter.rect_filled(Rect::from_min_max(pos2(top.left(), top.bottom() - 188.0 * one), pos2(top.right(), top.bottom() - 164.0 * one)), 0.0, Color32::from_rgb(224, 170, 116));
+            let color = |[r, g, b]: [f32; 3]| Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8);
+            for (at, outfit) in OUTFITS.iter().enumerate() {
+                let off = at as f32 - slide;
+                if off.abs() > 3.6 {
+                    continue;
+                }
+                let size = one * (1.0 - 0.28 * off.abs().min(1.0));
+                let sway = if at == *picked { (*age as f32 * 0.05).sin() * 4.0 } else { 0.0 };
+                let on = |x: f32, y: f32| pos2(top.center().x + off * 260.0 * one + (x + sway * y / 200.0) * size, top.top() + 186.0 * one + y * size);
+                let (cloth, blue) = (color(outfit.colors[0]), color(outfit.colors[1]));
+                let shade = |c: Color32| Color32::from_rgb((c.r() as f32 * 0.78) as u8, (c.g() as f32 * 0.78) as u8, (c.b() as f32 * 0.78) as u8);
+                let shape = |points: Vec<Pos2>, fill: Color32| {
+                    painter.add(egui::Shape::convex_polygon(points, fill, Stroke::NONE));
+                };
+                let painted = pictures.iter().find(|(which, _)| *which == at);
+                if let Some((_, picture)) = painted {
+                    let (wide, high) = zakuro_core::dress::PORTRAIT;
+                    let id = egui::Id::new(("an outfit", at));
+                    let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+                        let texture = ctx.load_texture("an outfit", egui::ColorImage::from_rgba_unmultiplied([wide, high], picture), egui::TextureOptions::LINEAR);
+                        ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+                        texture
+                    });
+                    painter.image(texture.id(), Rect::from_min_max(on(-134.0, -44.0), on(134.0, 268.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                } else {
+                painter.line_segment([on(0.0, -8.0), on(0.0, 34.0)], Stroke::new(5.0 * size, Color32::from_rgb(120, 120, 126)));
+                // shirt: arms, then body
+                shape(vec![on(-58.0, 44.0), on(-34.0, 36.0), on(-40.0, 96.0), on(-104.0, 128.0), on(-116.0, 92.0)], shade(cloth));
+                shape(vec![on(34.0, 36.0), on(58.0, 44.0), on(116.0, 92.0), on(104.0, 128.0), on(40.0, 96.0)], shade(cloth));
+                shape(vec![on(-50.0, 38.0), on(50.0, 38.0), on(58.0, 130.0), on(-58.0, 130.0)], cloth);
+                // overalls: straps, bib, legs, two buttons
+                shape(vec![on(-46.0, 38.0), on(-24.0, 38.0), on(-22.0, 92.0), on(-46.0, 92.0)], blue);
+                shape(vec![on(24.0, 38.0), on(46.0, 38.0), on(46.0, 92.0), on(22.0, 92.0)], blue);
+                shape(vec![on(-50.0, 84.0), on(50.0, 84.0), on(66.0, 176.0), on(-66.0, 176.0)], blue);
+                shape(vec![on(-66.0, 172.0), on(2.0, 172.0), on(-10.0, 250.0), on(-70.0, 250.0)], blue);
+                shape(vec![on(-2.0, 172.0), on(66.0, 172.0), on(70.0, 250.0), on(10.0, 250.0)], shade(blue));
+                for x in [-35.0, 35.0] {
+                    painter.circle_filled(on(x, 90.0), 9.0 * size, Color32::from_rgb(255, 220, 70));
+                }
+                // the cap, on the hanger's hook
+                painter.add(egui::epaint::EllipseShape::filled(on(16.0, 6.0), vec2(64.0, 15.0) * size, shade(cloth)));
+                painter.add(egui::epaint::EllipseShape::filled(on(-6.0, -18.0), vec2(56.0, 34.0) * size, cloth));
+                painter.circle_filled(on(8.0, -20.0), 17.0 * size, Color32::WHITE);
+                plain(on(8.0, -20.0), middle, "M", 25.0 * size / one, cloth);
+                }
+                let (own, tag) = (has >> at & 1 == 1, on(0.0, 292.0));
+                if own {
+                    plain(tag, middle, if at == *wearing { "Wearing it" } else { "Yours" }, 26.0 * size / one, ink);
+                } else {
+                    painter.circle(tag - vec2(38.0, 0.0) * size, 15.0 * size, Color32::from_rgb(255, 214, 40), Stroke::new(3.0 * size, Color32::from_rgb(120, 78, 0)));
+                    plain(tag + vec2(12.0, 0.0) * size, middle, &outfit.price.to_string(), 32.0 * size / one, ink);
+                }
+            }
+            let outfit = &OUTFITS[*picked];
+            line(&painter, top.left_top() + vec2(150.0, 56.0) * one, "Toad House", 44.0 * one, 1.0);
+            let purse = Rect::from_min_size(top.right_top() + vec2(-200.0, 26.0) * one, vec2(176.0, 60.0) * one);
+            painter.rect_filled(purse, 30.0 * one, ink);
+            painter.circle(purse.left_center() + vec2(36.0, 0.0) * one, 19.0 * one, Color32::from_rgb(255, 214, 40), Stroke::new(3.0 * one, Color32::from_rgb(120, 78, 0)));
+            plain(purse.left_center() + vec2(108.0, 0.0) * one, middle, &coins.to_string(), 36.0, cream);
+            line(&painter, pos2(top.center().x, top.bottom() - 134.0 * one), outfit.name, 50.0 * one, 1.0);
+            plain(pos2(top.center().x, top.bottom() - 90.0 * one), middle, if says.is_empty() { outfit.about } else { says }, 27.0, ink);
+            let hint = |x: f32, button: &str, text: &str| {
+                let at = pos2(x, top.bottom() - 40.0 * one);
+                painter.circle_filled(at, 18.0 * one, ink);
+                plain(at, middle, button, 23.0, cream);
+                plain(at + vec2(30.0, 0.0) * one, egui::Align2::LEFT_CENTER, text, 25.0, ink);
+            };
+            hint(top.left() + 50.0 * one, "B", "Back");
+            if pictures.len() > 1 {
+                hint(top.left() + 176.0 * one, "L", "");
+                hint(top.left() + 222.0 * one, "R", "Five further");
+            }
+            if picked != wearing {
+                hint(top.right() - 176.0 * one, "A", if has >> picked & 1 == 1 { "Wear" } else { "Buy" });
+            }
+        }
+        Page::Going { picked, seen } => {
+            let place = &PLACES[*picked];
+            sky(place.colors, *seen);
+            if world(*picked) == 1 {
+                painter.circle_filled(top.center() - vec2(0.0, 92.0) * one, 88.0 * one, cream.gamma_multiply(*seen));
+            }
+            sign(world(*picked), top.center() - vec2(0.0, 96.0) * one, if world(*picked) == 1 { 52.0 } else { 62.0 } * one, *seen);
+            line(&painter, top.center() + vec2(0.0, 26.0) * one, place.name, 68.0 * one, *seen);
+        }
+        Page::Open { picked, slide, age, moons, medals, coins, picture, worlds } => {
+            let own = &WORLDS[world(*picked)];
+            let place = &PLACES[*picked];
+            sky(place.colors, 1.0);
+            let [r, g, b] = place.colors[2].map(u32::from);
+            let ink_ = if r * 3 + g * 6 + b < 1100 { cream } else { ink };
+            let ground = Color32::from_rgb(place.colors[2][0], place.colors[2][1], place.colors[2][2]);
+            painter.add(egui::epaint::EllipseShape::filled(pos2(top.center().x, top.bottom() + 210.0 * one), vec2(top.width() * 0.75, 420.0 * one), ground));
+            let hang = |at: usize| pos2(top.center().x + (at as f32 - slide) * 700.0 * one, top.top() + 318.0 * one);
+            for at in own.clone() {
+                let spot = hang(at) + vec2(0.0, (*age as f32 * 0.03 + at as f32).sin() * 5.0 * one);
+                if (at as f32 - slide).abs() > 1.6 {
+                    continue;
+                }
+                painter.add(egui::epaint::EllipseShape::filled(pos2(spot.x, top.top() + 520.0 * one), vec2(190.0, 26.0) * one, Color32::from_black_alpha(46)));
+                if let Some(picture) = picture.as_ref().filter(|_| at == *picked) {
+                    let image = egui::ColorImage::from_rgba_unmultiplied([SIDE, SIDE], picture);
+                    let id = egui::Id::new("claude's model");
+                    let kept = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id));
+                    let texture = match kept {
+                        Some(mut texture) => {
+                            texture.set(image, egui::TextureOptions::LINEAR);
+                            texture
+                        }
+                        None => ctx.load_texture("claude's model", image, egui::TextureOptions::LINEAR),
+                    };
+                    painter.image(texture.id(), Rect::from_center_size(spot, vec2(470.0, 470.0) * one), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    ctx.data_mut(|data| data.insert_temp(id, texture));
+                } else {
+                    // not drawn yet, or on its way: a sheet of paper with a pencil's first lines
+                    let sheet = Rect::from_center_size(spot, vec2(290.0, 290.0) * one);
+                    painter.rect_filled(sheet, 10.0 * one, cream);
+                    for i in 1..8 {
+                        let y = sheet.top() + sheet.height() * i as f32 / 8.0;
+                        painter.line_segment([pos2(sheet.left(), y), pos2(sheet.right(), y)], Stroke::new(1.5 * one, Color32::from_rgb(206, 218, 236)));
+                    }
+                    if PLACES[at].stage.is_none() {
+                        plain(sheet.center(), middle, "?", 150.0, Color32::from_rgb(120, 150, 214));
+                    }
+                }
+            }
+            // the name of the world, like the map writes it
+            if world(*picked) == 1 {
+                painter.circle_filled(top.left_top() + vec2(62.0, 60.0) * one, 44.0 * one, cream);
+            }
+            sign(world(*picked), top.left_top() + vec2(62.0, 58.0) * one, if world(*picked) == 1 { 28.0 } else { 34.0 } * one, 1.0);
+            line(&painter, top.left_top() + vec2(150.0, 58.0) * one, &if own.start == 0 { format!("- {}", picked + 1) } else { format!("{}-{}", world(*picked) + 1, picked - own.start + 1) }, 54.0 * one, 1.0);
+            line(&painter, pos2(top.center().x, top.top() + 560.0 * one), place.name, 54.0 * one, 1.0);
+            plain(pos2(top.center().x, top.top() + 606.0 * one), middle, place.about, 26.0, ink_);
+            if moons.1 > 0 {
+                let at = top.right_top() + vec2(-150.0, 58.0) * one;
+                moon(&painter, at, 24.0 * one, Color32::from_rgb(255, 214, 40), Color32::from_rgb(150, 96, 0));
+                line(&painter, at + vec2(76.0, 0.0) * one, &format!("{}/{}", moons.0, moons.1), 38.0 * one, 1.0);
+            }
+            let coin = |at: Pos2, size: f32| {
+                painter.circle(at, size * one, Color32::from_rgb(255, 214, 40), Stroke::new(size * 0.16 * one, Color32::from_rgb(120, 78, 0)));
+            };
+            if place.stage.is_some() {
+                for i in 0..3 {
+                    let at = top.right_top() + vec2(-166.0 + 52.0 * i as f32, 116.0) * one;
+                    if medals >> i & 1 == 1 {
+                        coin(at, 20.0);
+                        star(&painter, at, 13.0 * one, Color32::from_rgb(255, 252, 225));
+                    } else {
+                        painter.circle(at, 19.0 * one, Color32::from_black_alpha(40), Stroke::new(3.0 * one, cream));
+                    }
+                }
+            }
+            // what he has to spend
+            coin(top.left_top() + vec2(62.0, 122.0) * one, 20.0);
+            plain(top.left_top() + vec2(94.0, 122.0) * one, egui::Align2::LEFT_CENTER, &coins.to_string(), 34.0, if place.colors[0].iter().map(|&v| u32::from(v)).sum::<u32>() < 380 { cream } else { ink });
+            // the way through them
+            let step = 62.0 * one;
+            let from = pos2(top.center().x - step * (own.len() - 1) as f32 / 2.0, top.bottom() - 62.0 * one);
+            painter.line_segment([from, from + vec2(step * (own.len() - 1) as f32, 0.0)], Stroke::new(9.0 * one, cream));
+            for (i, place) in PLACES.iter().enumerate().take(own.end).skip(own.start) {
+                let at = from + vec2(step * (i - own.start) as f32, 0.0);
+                let color = if place.stage.is_some() { coral } else { Color32::from_rgb(170, 160, 152) };
+                painter.circle(at, if i == *picked { 21.0 } else { 13.0 } * one, color, Stroke::new(4.0 * one, cream));
+            }
+            let hint = |x: f32, button: &str, text: &str| {
+                let at = pos2(x, top.bottom() - 62.0 * one);
+                painter.circle_filled(at, 18.0 * one, ink);
+                plain(at, middle, button, 23.0, cream);
+                plain(at + vec2(30.0, 0.0) * one, egui::Align2::LEFT_CENTER, text, 25.0, ink_);
+            };
+            if place.stage.is_some() {
+                hint(top.right() - 176.0 * one, "A", "Play");
+            }
+            hint(top.left() + 50.0 * one, "B", "Back");
+            hint(top.left() + 176.0 * one, "Y", "Toad House");
+            let other = zakuro_core::claude::next(worlds, world(*picked), 1);
+            if other != world(*picked) {
+                let button = "R";
+                let at = top.right_center() + vec2(-58.0, -20.0) * one;
+                painter.circle_filled(at, 46.0 * one, cream.gamma_multiply(0.85));
+                sign(other, at - vec2(0.0, 4.0) * one, 24.0 * one, 1.0);
+                painter.circle_filled(at + vec2(0.0, 58.0) * one, 18.0 * one, ink);
+                plain(at + vec2(0.0, 58.0) * one, middle, button, 23.0, cream);
+            }
+        }
+    }
+}
+
+/// what someone says, on a strip at the bottom like Odyssey's, or the story in the middle of a dark picture
+fn said(ctx: &egui::Context, top: Rect, words: &zakuro_core::talk::Words) {
+    let one = top.height() / 720.0;
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("said"))).with_clip_rect(top);
+    let text = |size: f32, wide: f32, color: Color32| {
+        let mut job = egui::text::LayoutJob::simple(words.text.clone(), egui::FontId::proportional(size * one), color, wide);
+        job.halign = egui::Align::Center;
+        painter.layout_job(job)
+    };
+    let Some(who) = words.who else {
+        painter.rect_filled(top, 0.0, Color32::from_rgb(20, 16, 34).gamma_multiply(words.dark.clamp(0.0, 1.0)));
+        if words.seen > 0.0 {
+            let words = text(40.0, top.width() * 0.84, Color32::from_rgb(255, 240, 214).gamma_multiply(words.seen));
+            painter.galley(pos2(top.center().x, top.center().y - words.size().y / 2.0), words, Color32::WHITE);
+        }
+        return;
+    };
+    let wide = (top.width() * 0.74).min(900.0 * one);
+    let words_ = text(29.0, wide - 70.0 * one, Color32::WHITE.gamma_multiply(words.seen));
+    let strip = Rect::from_center_size(pos2(top.center().x, top.bottom() - 92.0 * one), vec2(wide, words_.size().y + 40.0 * one));
+    painter.rect_filled(strip, 26.0 * one, Color32::from_rgba_unmultiplied(24, 22, 34, 214).gamma_multiply(words.seen));
+    if let Some((answers, picked)) = &words.answers {
+        // in a row over the question
+        let each = wide / 3.0;
+        for (i, answer) in answers.iter().enumerate() {
+            let at = Rect::from_min_size(pos2(strip.left() + each * i as f32, strip.top() - 104.0 * one), vec2(each - 14.0 * one, 62.0 * one));
+            let on = i == *picked;
+            painter.rect(at, 20.0 * one, if on { Color32::from_rgb(255, 206, 84) } else { Color32::from_rgba_unmultiplied(24, 22, 34, 214) }, Stroke::new(3.0 * one, Color32::from_rgb(255, 240, 214)), egui::StrokeKind::Inside);
+            painter.text(at.center(), egui::Align2::CENTER_CENTER, answer, egui::FontId::proportional(24.0 * one), if on { Color32::from_rgb(40, 26, 12) } else { Color32::WHITE });
+        }
+        painter.text(pos2(strip.center().x, top.bottom() - 16.0 * one), egui::Align2::CENTER_CENTER, "Left and right: pick     A: answer     B: later", egui::FontId::proportional(19.0 * one), Color32::from_rgb(255, 240, 214));
+    }
+    let name = painter.layout_no_wrap(who.to_owned(), egui::FontId::proportional(23.0 * one), Color32::from_rgb(40, 26, 12).gamma_multiply(words.seen));
+    let tag = Rect::from_min_size(strip.left_top() + vec2(26.0, -19.0) * one, name.size() + vec2(32.0, 10.0) * one);
+    painter.rect_filled(tag, 16.0 * one, Color32::from_rgb(255, 206, 84).gamma_multiply(words.seen));
+    painter.galley(tag.min + vec2(16.0, 5.0) * one, name, Color32::WHITE);
+    painter.galley(pos2(strip.center().x, strip.center().y - words_.size().y / 2.0 + 3.0 * one), words_, Color32::WHITE);
 }
 
 /// "you got a moon" and which one, like Odyssey says it: from 1.2 seconds on, for almost four

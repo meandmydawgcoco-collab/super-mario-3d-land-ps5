@@ -45,6 +45,14 @@ fn main() {
         // ZAKURO_DATA=dir keeps saves in dir/user and takes mods from dir/mods
         // w/o it, the cwd's user folder and no mods
         data_dir: std::env::var_os("ZAKURO_DATA").map(Into::into),
+        moons: std::env::var("ZAKURO_MOONS").is_ok_and(|s| s == "1"),
+        enemies: std::env::var("ZAKURO_ENEMIES").ok().and_then(|s| s.parse().ok()).unwrap_or(0),
+        // ZAKURO_BOSSES=<Odyssey's files>
+        bosses: std::env::var_os("ZAKURO_BOSSES").map(Into::into),
+        kingdoms: std::env::var_os("ZAKURO_KINGDOMS").map(Into::into),
+        lines: std::env::var_os("ZAKURO_LINES").map(Into::into),
+        zippers: std::env::var_os("ZAKURO_ZIPPERS").map(Into::into),
+        old_school: std::env::var_os("ZAKURO_DOTS").map(Into::into),
         // ZAKURO_CLOCK=millis since 1900 starts the clock there so runs repeat exactly
         clock: std::env::var("ZAKURO_CLOCK").ok().and_then(|v| v.parse().ok()),
         // ZAKURO_PRESENT=direct draws on a device of the kind a Vulkan presenter shares, showing the screens straight from the GPU
@@ -94,7 +102,24 @@ fn main() {
     // ZAKURO_EXTRAS="1011": Cappy, quick pipes, Odyssey's sounds, Cappy w/ every power-up
     if let Ok(extras) = std::env::var("ZAKURO_EXTRAS") {
         let on = |i: usize| extras.as_bytes().get(i) == Some(&b'1');
-        system.odyssey.extras = zakuro_core::odyssey::Extras { cappy: on(0), pipes: on(1), sounds: on(2), suits: on(3), collects: std::env::var("ZAKURO_COLLECTS").map_or(true, |s| s != "0"), ..Default::default() };
+        system.gates.enabled = std::env::var("ZAKURO_GATES").is_ok_and(|s| s == "1");
+        system.claude.enabled = std::env::var("ZAKURO_PAGE_CLAUDE").is_ok();
+        system.claude.purse = std::env::var("ZAKURO_PURSE").is_ok();
+        system.minimap.shown = std::env::var("ZAKURO_MAP").is_ok_and(|s| s == "1");
+        system.claude.odyssey_music = std::env::var("ZAKURO_SONG").is_ok_and(|song| song.ends_with('+'));
+        system.odyssey.extras = zakuro_core::odyssey::Extras { cappy: on(0), rumors: true, pipes: on(1), cannons: on(1), sounds: on(2), suits: on(3), homing: std::env::var("ZAKURO_HOMING").is_ok(), collects: std::env::var("ZAKURO_COLLECTS").map_or(true, |s| s != "0"), hearts: std::env::var("ZAKURO_HEARTS").is_ok_and(|s| s == "1"), moons: std::env::var("ZAKURO_MOONS").is_ok_and(|s| s == "1"), buried: std::env::var("ZAKURO_BURIED").map_or(true, |s| s != "0"), rescue: std::env::var("ZAKURO_RESCUE").is_ok(), daredevil: std::env::var("ZAKURO_DAREDEVIL").is_ok(), floaty: std::env::var("ZAKURO_FLOATY").is_ok(), captures: std::env::var("ZAKURO_CAPTURE").is_ok(), fast: std::env::var("ZAKURO_FAST").is_ok() };
+        system.mirror = std::env::var("ZAKURO_MIRROR").is_ok();
+        system.ghost.enabled = std::env::var("ZAKURO_GHOST").is_ok();
+        system.timer.follow = system.ghost.enabled;
+        system.night = std::env::var("ZAKURO_NIGHT").is_ok();
+        system.snapshot.level = true;
+        system.painting.enabled = std::env::var("ZAKURO_PAINTING").is_ok();
+        system.hatless.enabled = std::env::var("ZAKURO_HATLESS").is_ok();
+        system.riddle.enabled = std::env::var("ZAKURO_RIDDLES").is_ok();
+        system.endless = ["0", "1"].map(|which| std::env::var("ZAKURO_ENDLESS").is_ok_and(|v| v.contains(which)));
+        system.untimed.enabled = std::env::var("ZAKURO_UNTIMED").is_ok();
+        system.snapshot.enabled = std::env::var("ZAKURO_SNAPSHOT").is_ok();
+        system.timer.enabled = std::env::var("ZAKURO_TIMER").is_ok();
     }
     // ZAKURO_ODYSSEY_AT="2000:0,2040:2" changes it on the way: 0 off, 1 on, 2 w/ the files
     let odyssey_at: Vec<(u64, u8)> = std::env::var("ZAKURO_ODYSSEY_AT").map_or_else(|_| Vec::new(), |list| list.split(',').filter_map(|part| part.split_once(':')).map(|(at, to)| (at.parse().unwrap(), to.parse().unwrap())).collect());
@@ -109,6 +134,13 @@ fn main() {
         }
     }
     // ZAKURO_FREECAM=1 frees its camera, 2 keeps it behind Mario
+    // ZAKURO_BOSS=1 from above in a boss's room, 2 the game's own there
+    system.freecam.boss = match std::env::var("ZAKURO_BOSS").as_deref() {
+        Ok("1") => zakuro_core::freecam::Boss::Above,
+        Ok("2") => zakuro_core::freecam::Boss::Own,
+        _ => zakuro_core::freecam::Boss::Same,
+    };
+    system.freecam.waits = std::env::var("ZAKURO_WAITS").is_ok();
     system.freecam.mode = match std::env::var("ZAKURO_FREECAM").as_deref() {
         Ok("1") => zakuro_core::freecam::Mode::Free,
         Ok("2") => zakuro_core::freecam::Mode::Behind,
@@ -276,6 +308,9 @@ fn main() {
             let moves = [Moves::Game, Moves::Style, Moves::Files][usize::from(to)];
             println!("frame {frame}: moves {moves:?}, {:?}", zakuro_core::odyssey::set(&mut system, moves, smo.as_deref()));
         }
+        if std::env::var("ZAKURO_ODYSSEY_OFF_AT").ok().and_then(|at| at.parse().ok()) == Some(frame) {
+            system.odyssey.enabled = false;
+        }
         if enhance_off_at == Some(frame) {
             for cheat in system.cheats.iter_mut().filter(|cheat| cheat.builtin && cheat.enabled) {
                 cheat.enabled = false;
@@ -338,11 +373,22 @@ fn main() {
             // ZAKURO_STICK=0.5: only that far
             let far = std::env::var("ZAKURO_STICK").ok().and_then(|far| far.parse::<f32>().ok()).filter(|_| frame > 2000).unwrap_or(1.0);
             let axis = |plus: PadState, minus: PadState| (buttons.contains(plus) as i8 as f32 - buttons.contains(minus) as i8 as f32) * far;
+            system.freecam.first_person = true;
+            system.freecam.click = std::env::var("ZAKURO_LOOK").is_ok_and(|v| v.split(',').any(|v| v.parse::<i64>().is_ok_and(|v| (v..v + 6).contains(&(frame as i64)))));
+            // ZAKURO_TURN=<from>-<to>:<degrees a frame>:<how far out>;...: the stick goes round meanwhile
+            let round = std::env::var("ZAKURO_TURN").unwrap_or_default().split(';').find_map(|one| {
+                let mut parts = one.split(':');
+                let (from, to) = parts.next()?.split_once('-')?;
+                let (from, to) = (from.parse::<u64>().ok()?, to.parse::<u64>().ok()?);
+                let (by, far): (f32, f32) = (parts.next()?.parse().ok()?, parts.next().and_then(|far| far.parse().ok()).unwrap_or(1.0));
+                let angle = (90.0 + by * (frame as u64).checked_sub(from)? as f32).to_radians();
+                ((frame as u64) < to).then(|| (angle.cos() * far, angle.sin() * far))
+            });
             system.set_input(InputState {
                 buttons,
                 touch,
-                circle_x: axis(PadState::CIRCLE_RIGHT, PadState::CIRCLE_LEFT),
-                circle_y: axis(PadState::CIRCLE_UP, PadState::CIRCLE_DOWN),
+                circle_x: round.map_or_else(|| axis(PadState::CIRCLE_RIGHT, PadState::CIRCLE_LEFT), |(x, _)| x),
+                circle_y: round.map_or_else(|| axis(PadState::CIRCLE_UP, PadState::CIRCLE_DOWN), |(_, y)| y),
                 c_stick_x: axis(PadState::C_STICK_RIGHT, PadState::C_STICK_LEFT),
                 c_stick_y: axis(PadState::C_STICK_UP, PadState::C_STICK_DOWN),
                 ..InputState::default()
@@ -366,17 +412,140 @@ fn main() {
                 PadState::DOWN,
             ];
             let button = BUTTONS[(frame / 40) as usize % BUTTONS.len()];
+            system.freecam.first_person = true;
+            system.freecam.click = std::env::var("ZAKURO_LOOK").is_ok_and(|v| v.split(',').any(|v| v.parse::<i64>().is_ok_and(|v| (v..v + 6).contains(&(frame as i64)))));
             system.set_input(InputState {
                 buttons: if pressed { button } else { PadState::empty() },
                 touch: if pressed { Some((x, y)) } else { None },
                 ..InputState::default()
             });
         }
+        // ZAKURO_WALK=<file>: from frame 1900 on he goes from place to place, "x y z" a line; a j behind it: he jumps there, a t: he throws Cappy and waits a second
+        if let Some(way) = std::env::var("ZAKURO_WALK").ok().filter(|_| frame >= 1900 && !system.board.fights()).and_then(|file| std::fs::read_to_string(file).ok()) {
+            thread_local!(static WALK: std::cell::Cell<(usize, i64, u64)> = const { std::cell::Cell::new((0, 0, 0)) });
+            let (mut at, mut air, mut since) = WALK.get();
+            let places: Vec<(Vec<f32>, &str)> = way.lines().map(|line| (line.split_whitespace().filter_map(|word| word.parse().ok()).collect(), line.split_whitespace().nth(3).unwrap_or(""))).collect();
+            if let (Some((to, _)), Some(now)) = (places.get(at), zakuro_core::spark::here(&mut system)) {
+                let (x, z) = (to[0] - now[0], to[2] - now[2]);
+                let far = x.hypot(z);
+                let frame = frame as u64;
+                if since == 0 {
+                    since = frame;
+                }
+                let does = places[at].1;
+                if (does != "b" || system.harbor.turns()) && far < match does { "j" => 70.0, "b" => 80.0, "p" => 30.0, "s" => 150.0, _ => 110.0 } && ((now[1] - to[1]).abs() < 60.0 || now[1] > to[1] - 200.0 && does == "t" || now[1] > to[1] - 200.0 && does.is_empty()) {
+                    println!("walk {at} at {frame}: {now:.0?} {does}");
+                    air = if does == "j" || does == "b" { 56 } else if does == "p" { 1100 } else if does == "t" { 2060 } else if does == "r" { 3070 } else { 0 };
+                    (at, since) = (at + 1, frame);
+                    if at == places.len() {
+                        println!("walk: all the way");
+                    }
+                } else if frame - since > std::env::var("ZAKURO_STUCK").ok().and_then(|v| v.parse().ok()).unwrap_or(1500) {
+                    println!("walk: stuck before {at} {to:?} at {frame}: {now:.0?}");
+                    std::process::exit(0);
+                }
+                if frame % 120 == 0 {
+                    println!("walk .. {now:.0?}");
+                }
+                // something's in the way: he jumps
+                thread_local!(static LAST: std::cell::Cell<[f32; 3]> = const { std::cell::Cell::new([0.0; 3]) });
+                if frame % 20 == 0 {
+                    let last = LAST.replace(now);
+                    if air < -20 && does != "b" && (last[0] - now[0]).hypot(last[2] - now[2]) < 15.0 {
+                        air = 30;
+                    }
+                }
+                air = if air == 3001 { 0 } else { air - 1 };
+                let way = [x / far.max(1.0), z / far.max(1.0)];
+                if let Some(([x, z], _, _)) = zakuro_core::spark::steers(&mut system, (way, false, false)) {
+                    let slow = (far / 60.0).clamp(0.4, 1.0);
+                    let mut buttons = PadState::empty();
+                    // a p: a jump on the spot, then a ground pound
+                    let throws = air > 2000 && air < 2100;
+                    // an r: he crouches and rolls off
+                    let rolls = air > 3000;
+                    let pound = air > 1000 && air < 1200;
+                    buttons.set(PadState::A, if pound { air > 1090 } else { (1..=40).contains(&air) });
+                    buttons.set(PadState::Y, throws && air > 2052);
+                    buttons.set(PadState::L, pound && (1050..1070).contains(&air) || rolls);
+                    if rolls {
+                        buttons.set(PadState::Y, (3050..3058).contains(&air) || (3030..3036).contains(&air));
+                    }
+                    // an s: he swims up on the way there, a stroke every twenty frames
+                    if does == "s" && air <= 0 {
+                        buttons.set(PadState::A, frame % 20 < 6);
+                    }
+                    // he lands and stands before the next jump
+                    let slow = if does == "b" && far < 40.0 { 0.0 } else if rolls { if air > 3060 { 0.0 } else { 1.0 } } else if pound || air > 40 { 0.0 } else { slow };
+                    if air == 1001 || air == 2001 {
+                        air = 0;
+                    }
+                    system.set_input(InputState { buttons, circle_x: x * slow, circle_y: -z * slow, ..InputState::default() });
+                }
+                WALK.set((at, air, since));
+            }
+        }
+        // ZAKURO_FIGHT=1: somebody who knows how plays against the new boss
+        if std::env::var("ZAKURO_FIGHT").is_ok() {
+            let knuckle = std::mem::take(&mut system.knuckle);
+            let plays = knuckle.player(&mut system);
+            // nothing hurts him, to see all of it
+            if plays.is_some() && frame % 60 == 0 && std::env::var("ZAKURO_FIGHT").is_ok_and(|v| v == "2") {
+                zakuro_core::odyssey::spared(&mut system);
+            }
+            system.knuckle = knuckle;
+            let broode = std::mem::take(&mut system.broode);
+            let plays = plays.or_else(|| broode.player(&mut system));
+            let topper = std::mem::take(&mut system.topper);
+            let plays = plays.or_else(|| topper.player(&mut system));
+            system.topper = topper;
+            system.broode = broode;
+            if plays.is_some() && frame % 60 == 0 && std::env::var("ZAKURO_FIGHT").is_ok_and(|v| v == "2") {
+                zakuro_core::odyssey::spared(&mut system);
+            }
+            let spark = std::mem::take(&mut system.spark);
+            let plays = plays.or_else(|| spark.player(&mut system));
+            system.spark = spark;
+            let zips = std::mem::take(&mut system.zips);
+            let plays = plays.or_else(|| zips.wants(&mut system).and_then(|wants| zakuro_core::spark::steers(&mut system, wants)));
+            system.zips = zips;
+            let dots = std::mem::take(&mut system.dots);
+            let plays = plays.or_else(|| dots.wants(&mut system).and_then(|wants| zakuro_core::spark::steers(&mut system, wants)));
+            system.dots = dots;
+            let board = std::mem::take(&mut system.board);
+            let pounds = board.player(&mut system).and_then(|wants| zakuro_core::spark::steers(&mut system, wants));
+            system.board = board;
+            if let Some(([x, z], jump, crouch)) = pounds {
+                let mut buttons = PadState::empty();
+                buttons.set(PadState::A, jump);
+                buttons.set(PadState::L, crouch);
+                system.set_input(InputState { buttons, circle_x: x, circle_y: -z, ..InputState::default() });
+            }
+            if let Some(([x, z], jump, throw)) = plays {
+                let mut buttons = PadState::empty();
+                // ZAKURO_LETGO=1: out of a power line on the way
+                let letgo = std::env::var("ZAKURO_LETGO").is_ok();
+                buttons.set(PadState::A, jump);
+                buttons.set(PadState::L, letgo && throw && system.spark.rides());
+                buttons.set(PadState::Y, throw);
+                system.set_input(InputState { buttons, circle_x: x, circle_y: -z, ..InputState::default() });
+            }
+        }
         mic_frame.store(frame, std::sync::atomic::Ordering::Relaxed);
         let frame_start = std::time::Instant::now();
         let faults = system.memory.fault_summary().len();
+        system.quick = std::env::var("ZAKURO_SLOW").is_err();
+        system.ahead.always = true;
         outcome = system.run_frame();
         executed = frame + 1;
+        // ZAKURO_LOSE=<frame>,<frame>...: a heart less at each
+        if std::env::var("ZAKURO_LOSE").is_ok_and(|list| list.split(',').any(|at| at.parse() == Ok(executed as i64))) {
+            system.odyssey.loses_a_heart();
+        }
+        // ZAKURO_FRAMES=1 says which frame it is, for scripts that read the log
+        if std::env::var_os("ZAKURO_FRAMES").is_some() {
+            println!("frame {executed}");
+        }
         // ZAKURO_POKE="1150-1200:16190168:1:3;..." holds a value (address and value in hex, 1, 2 or 4 bytes) in memory over those frames
         for poke in pokes.iter().filter(|poke| (poke.0..=poke.1).contains(&executed)) {
             use zakuro_cpu::Bus;
@@ -386,13 +555,123 @@ fn main() {
                 _ => system.memory.write32(poke.2, poke.4),
             }
         }
-        // ZAKURO_PUT=<frame>:x,y,z puts 3D Land's Mario somewhere, for four frames
-        if let Some((at, to)) = std::env::var("ZAKURO_PUT").ok().as_deref().and_then(|s| s.split_once(':')) {
+        if std::env::var("ZAKURO_MEDALS").is_ok() && executed % 40 == 0 {
+            println!("medals {executed} {:?}", system.medals.count());
+        }
+        // ZAKURO_LISTS=<frame>: how full the game's lists of models to draw are
+        if std::env::var("ZAKURO_LISTS").is_ok_and(|v| v.parse() == Ok(executed as i64)) {
+            use zakuro_cpu::Bus;
+            let kinds = [0x001E_75B8, 0x001E_76B8, 0x001E_7E14, 0x001E_8ABC].map(|at| system.memory.read32(at));
+            for at in (0x1400_0000..0x1800_0000u32).step_by(4) {
+                if at & 0xFFF == 0 && system.memory.mapping_at(at).is_none() { continue }
+                if system.memory.mapping_at(at).is_none() { continue }
+                let kind = system.memory.read32(at);
+                if let Some(which) = kinds.iter().position(|&k| k == kind) {
+                    let [name, most, have] = [4, 8, 12].map(|o| system.memory.read32(at + o));
+                    if have > most || most > 1000 { println!("list {executed} FULL? {at:08X} {which} {have} of {most}"); }
+                    if have > 0 && most < 1000 { println!("list {executed} {at:08X} {which} {name:08X} {} {have} of {most}", system.memory.read_cstring(name, 40).escape_debug()); }
+                }
+            }
+        }
+        // ZAKURO_ACTORS=<frame>: what's within 700 of Mario
+        if std::env::var("ZAKURO_ACTORS").is_ok_and(|v| v.split(',').any(|v| v.parse() == Ok(executed as i64))) {
+            use zakuro_cpu::Bus;
+            let block = [0x5C, 0x74, 0, 0].iter().fold(0x003E_23C4, |at, next| system.memory.read32(at) + next);
+            let me = [0, 1, 2].map(|i| f32::from_bits(system.memory.read32(block + 4 * i)));
+            for (one, class, at) in zakuro_core::odyssey::everything(&mut system) {
+                if (at[0] - me[0]).hypot(at[2] - me[2]) < std::env::var("ZAKURO_ACTORS_FAR").ok().and_then(|far| far.parse().ok()).unwrap_or(700.0) {
+                    let name = system.memory.read32(one + 0x10);
+                    let name = if system.memory.mapping_at(name).is_some() { system.memory.read_cstring(name, 40) } else { String::new() };
+                    let nerves = system.memory.read32(one + 0x2C);
+                    let nerve = if system.memory.mapping_at(nerves + 12).is_some() { [0, 4, 8, 12].map(|i| system.memory.read32(nerves + i)) } else { [0; 4] };
+                    println!("actor {executed} {one:08X} class {class:06X} {name} at {at:.0?} off {} nerve {nerve:06X?}", system.memory.read16(one + 0x54));
+                }
+            }
+        }
+        // ZAKURO_OUTFIT=<n>: he wears that one; <n>-<m>: one after another, 40 frames each from 2100 on
+        if frame >= 60 && frame % 20 == 0 {
+            let on = std::env::var("ZAKURO_OUTFIT").unwrap_or_default();
+            system.wardrobe.tries = match on.split_once('-') {
+                Some((from, to)) => from.parse::<usize>().ok().zip(to.parse::<usize>().ok()).map(|(from, to)| (from + (frame as usize).saturating_sub(2100) / std::env::var("ZAKURO_OUTSTEP").ok().and_then(|every| every.parse().ok()).unwrap_or(40)).min(to)),
+                None => on.parse().ok(),
+            };
+        }
+        // ZAKURO_PUT=<frame>:x,y,z;.. puts 3D Land's Mario somewhere, for four frames. <frame>:@3D2CE8,x,y,z: that far from the
+        // nearest thing of this class that isn't where he is
+        for one in std::env::var("ZAKURO_PUT").unwrap_or_default().split(';') {
+            let Some((at, to)) = one.split_once(':') else { continue };
             if (0..4).contains(&(executed as i64 - at.parse::<i64>().unwrap_or(0))) {
                 use zakuro_cpu::Bus;
                 let block = [0x5C, 0x74, 0, 0].iter().fold(0x003E_23C4, |at, next| system.memory.read32(at) + next);
+                let mut from = [0.0f32; 3];
+                let mut to = to;
+                if let Some((class, rest)) = to.strip_prefix('@').and_then(|s| s.split_once(',')) {
+                    thread_local!(static NEAR: std::cell::Cell<[f32; 3]> = const { std::cell::Cell::new([0.0; 3]) });
+                    if executed as i64 == at.parse::<i64>().unwrap_or(0) {
+                        let me = [0, 1, 2].map(|i| f32::from_bits(system.memory.read32(block + 4 * i)));
+                        let class = u32::from_str_radix(class, 16).unwrap_or(0);
+                        let mut all = zakuro_core::odyssey::places(&mut system, class);
+                        all.retain(|at| (at[0] - me[0]).hypot(at[2] - me[2]) > 60.0);
+                        all.sort_by(|a, b| (a[0] - me[0]).hypot(a[2] - me[2]).total_cmp(&(b[0] - me[0]).hypot(b[2] - me[2])));
+                        println!("put: {} of them, nearest {:?}", all.len(), all.first());
+                        NEAR.set(all.first().copied().unwrap_or(me));
+                    }
+                    from = NEAR.get();
+                    to = rest;
+                }
                 for (i, v) in to.split(',').filter_map(|v| v.parse::<f32>().ok()).enumerate() {
-                    system.memory.write32(block + 4 * i as u32, v.to_bits());
+                    system.memory.write32(block + 4 * i as u32, (from[i] + v).to_bits());
+                }
+            }
+        }
+        // ZAKURO_BRING=<frame>-<frame>:<class>,x,y,z: (class 0: any, every 500 frames) the nearest living thing of this class stands that far from Mario meanwhile
+        for (when, what) in std::env::var("ZAKURO_BRING").unwrap_or_default().split(';').filter_map(|s| s.split_once(':')) {
+            let (from, to) = when.split_once('-').unwrap_or((when, when));
+            if (from.parse().unwrap_or(0)..=to.parse().unwrap_or(0)).contains(&if what.starts_with("0,") { executed % 500 } else { executed }) {
+                let (class, by) = what.split_once(',').unwrap_or((what, "0,40,-220"));
+                let by: Vec<f32> = by.split(',').filter_map(|v| v.parse().ok()).collect();
+                zakuro_core::odyssey::bring(&mut system, u32::from_str_radix(class, 16).unwrap_or(0), [by[0], by[1], by[2]]);
+            }
+        }
+        // ZAKURO_SOLID=<frame>:<file>: all the solid triangles there
+        if let Some((at, file)) = std::env::var("ZAKURO_SOLID").ok().as_deref().and_then(|s| s.split_once(':')) {
+            if at.parse() == Ok(executed as i64) {
+                let all = zakuro_core::walls::Walls::default().everything(&mut system);
+                let text: String = all.iter().map(|(floor, c)| format!("{floor} {}\n", c.iter().flatten().map(|v| format!("{v:.0}")).collect::<Vec<_>>().join(" "))).collect();
+                std::fs::write(file, text).unwrap();
+                println!("solid {}", all.len());
+            }
+        }
+        // ZAKURO_SPOTS=<frame>:x,y,z;x,y,z...: drops 3D Land's Mario at each and says where he comes to stand
+        if let Some((at, list)) = std::env::var("ZAKURO_SPOTS").ok().as_deref().and_then(|s| s.split_once(':')) {
+            use zakuro_cpu::Bus;
+            thread_local!(static SPOT: std::cell::Cell<(usize, u32, u32)> = const { std::cell::Cell::new((0, 0, 0)) });
+            let (which, age, stood) = SPOT.get();
+            let to: Option<Vec<f32>> = list.split(';').nth(which).map(|spot| spot.split(',').filter_map(|v| v.parse().ok()).collect());
+            let good = |system: &mut zakuro_core::System, at: u32| at & 3 == 0 && system.memory.mapping_at(at).is_some();
+            let player = [0x5C, 0x74].iter().try_fold(0x003E_23C4, |at, next| good(&mut system, at).then(|| system.memory.read32(at) + next)).filter(|&at| good(&mut system, at)).map(|at| system.memory.read32(at)).filter(|&at| good(&mut system, at));
+            if let (true, Some(to), Some(player)) = (executed >= at.parse().unwrap_or(0), to, player) {
+                let block = system.memory.read32(player);
+                if good(&mut system, block) {
+                    let now = [0, 1, 2].map(|i| f32::from_bits(system.memory.read32(block + 4 * i)));
+                    let ground = system.memory.read8(player + 0x4B0) != 0;
+                    let animator = system.memory.read32(player + 0x1CC);
+                    let name: String = (0..32).map(|i| system.memory.read8(animator + 0x38 + i)).take_while(|&c| c != 0).map(char::from).collect();
+                    let stood = if ground && age > 5 { stood + 1 } else { 0 };
+                    let end = if stood >= 40 { "stands" } else if age > 5 && now[1] < to[1] - 700.0 { "falls" } else if age > 130 { "neither" } else { "" };
+                    if age < 4 {
+                        (0..3).for_each(|i| system.memory.write32(block + 4 * i as u32, to[i].to_bits())); (0..3).for_each(|i| system.memory.write32(block + 0x24 + 4 * i, 0));
+                    }
+                    if end.is_empty() {
+                        SPOT.set((which, age + 1, stood));
+                    } else {
+                        println!("spot {which} {end} {} {} {} {name}", now[0], now[1], now[2]);
+                        SPOT.set((which + 1, 0, 0));
+                        if std::env::var("ZAKURO_STAY").is_err() && which + 1 >= list.split(';').count() {
+                            println!("spot end");
+                            std::process::exit(0);
+                        }
+                    }
                 }
             }
         }

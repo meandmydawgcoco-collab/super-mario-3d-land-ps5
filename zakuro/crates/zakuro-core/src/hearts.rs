@@ -48,12 +48,14 @@ impl Health {
 #[derive(Debug, Clone)]
 pub struct Hearts {
     health: Health,
+    /// a cheat: hits cost nothing
+    pub(crate) endless: bool,
     coins: Option<u32>,
 }
 
 impl Default for Hearts {
     fn default() -> Self {
-        Hearts { health: Health { left: FULL, age: 1000, hit: false, more: false }, coins: None }
+        Hearts { health: Health { left: FULL, age: 1000, hit: false, more: false }, endless: false, coins: None }
     }
 }
 
@@ -79,6 +81,11 @@ impl Hearts {
         self.set(self.health.most(), false);
     }
 
+    /// a small heart
+    pub fn one_up(&mut self) {
+        self.set((self.health.left + 1).min(self.health.most()), false);
+    }
+
     /// a Life-Up Heart: six
     pub fn life_up(&mut self) {
         self.health = Health { left: MORE, age: 0, hit: false, more: true };
@@ -87,6 +94,10 @@ impl Hearts {
 
     /// a hit: true when it was the last one
     pub fn hit(&mut self) -> bool {
+        if self.endless {
+            self.set(self.health.left.max(1), true);
+            return false;
+        }
         self.set(self.health.left.saturating_sub(1), true);
         self.health.left == 0
     }

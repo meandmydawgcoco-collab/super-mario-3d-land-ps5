@@ -19,6 +19,10 @@ const ONLY: [u32; 8] = [0xE28F_1018, 0xE491_2004, 0xE352_0000, 0x012F_FF1E, 0xE1
 /// in Mario: the nearest thing worth looking at
 const SEES: u32 = 0x124;
 const MOST: usize = 24;
+/// the shadow Mario of some levels goes where Mario went a while ago. What writes that down can be stopped by the game itself;
+/// while the level waits it is, or the shadow would be on top of Mario right after
+const TRAIL: u32 = 0x003C_E760;
+const TRAIL_STOPS: u32 = 0x18;
 
 #[derive(Default)]
 pub struct Hold {
@@ -43,6 +47,18 @@ fn clock(system: &mut System) -> Option<u32> {
         at = pointer(system, at + step)?;
     }
     system.memory.mapping_at(at + LEFT).map(|_| at + LEFT)
+}
+
+fn trail(system: &mut System, stops: bool) -> Option<()> {
+    let application = pointer(system, crate::odyssey::APPLICATION)?;
+    let kept = pointer(system, application + 0x50)?;
+    let list = pointer(system, kept + 4)?;
+    let trail = pointer(system, list + 20 * 4)?;
+    if system.memory.read32(trail) == TRAIL && system.memory.read32(trail + TRAIL_STOPS) == u32::from(!stops) {
+        system.memory.write32(trail + TRAIL_STOPS, stops.into());
+        log::debug!("hold: the shadow's trail {}", if stops { "stops" } else { "goes on" });
+    }
+    Some(())
 }
 
 fn page(system: &mut System, hold: &mut Hold) -> bool {
@@ -76,7 +92,7 @@ pub fn run(system: &mut System) {
             (hold.slots, hold.on) = (found, true);
         }
     }
-    let wants = system.odyssey.wins().is_some() || system.moons.count().is_some_and(|count| count.alone());
+    let wants = system.odyssey.wins().is_some() || system.moons.count().is_some_and(|count| count.alone()) || system.talk.holds() || system.riddle.holds();
     if wants && hold.slots.is_empty() && system.memory.read32(STEP) == STEP_STARTS {
         hold.slots = (TABLES.0..TABLES.1).step_by(4).filter(|&at| system.memory.read32(at) == STEP).collect();
     }
@@ -92,28 +108,34 @@ pub fn run(system: &mut System) {
             for &slot in &hold.slots {
                 system.memory.write32_privileged(slot, hold.page);
             }
+            trail(system, true);
             hold.on = true;
         }
         // nor does he turn his head to what's next to him
         if let Some(actor) = crate::odyssey::actor(system).filter(|&actor| system.memory.mapping_at(actor + SEES).is_some()) {
             system.memory.write32(actor + SEES, 0);
         }
-        if let Some(clock) = clock(system) {
-            let now = system.memory.read32(clock);
-            let left = *hold.left.get_or_insert(now);
-            // only what it lost by itself comes back
-            if now < left && left - now < 60 {
-                system.memory.write32(clock, left);
-            } else {
-                hold.left = Some(now);
-            }
-        }
     } else if hold.on {
         for &slot in &hold.slots {
             system.memory.write32_privileged(slot, STEP);
         }
-        (hold.on, hold.left) = (false, None);
+        trail(system, false);
+        hold.on = false;
         log::debug!("hold: the level goes on");
+    }
+    // nor does time go by while someone talks to him
+    let still = hold.on || system.talk.waits() || system.riddle.holds();
+    if let Some(clock) = clock(system).filter(|_| still) {
+        let now = system.memory.read32(clock);
+        let left = *hold.left.get_or_insert(now);
+        // only what it lost by itself comes back
+        if now < left && left - now < 60 {
+            system.memory.write32(clock, left);
+        } else {
+            hold.left = Some(now);
+        }
+    } else {
+        hold.left = None;
     }
     system.hold = hold;
 }

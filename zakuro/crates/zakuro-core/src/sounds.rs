@@ -10,20 +10,42 @@ use std::sync::Arc;
 use zakuro_cpu::Bus;
 
 /// the parts of the list Mario and Cappy use
-const LISTS: [&str; 9] = ["Moon", "CounterLife", "Mario", "MarioFoot", "MarioShakeNoise", "MarioVoice", "Dokan", "DokanCommon", "PossessCap"];
+const LISTS: [&str; 28] = [
+    "PackunFire", "Moon", "CounterLife", "Mario", "MarioFoot", "MarioShakeNoise", "MarioVoice", "Dokan", "DokanCommon", "PossessCap", "BossKnuckleL", "BossKnuckleBody", "Breeda", "BreedaWanwan", "ElectricWireMover", "Zipper",
+    "Stacker", "StackerCap", "Frog", "CapMan",
+    "MarioDot", "CoinDot", "BlockQuestion2D", "BlockBrickBreak2D", "Kuribo2D", "Nokonoko2D", "Dokan2D", "LifeUpItem2D"];
+/// those of the old-school walls
+const DOTS: usize = 20;
+/// and of those that are alive in the kingdoms: all of theirs, by animation
+const ALIVE: std::ops::Range<usize> = 16..DOTS;
 /// moves whose sounds are read, by how their names begin
 const MOVES: [&str; 31] = [
     "Brake", "ClashWorldStandUp", "Hip", "Jump", "Rolling", "Land", "Spin", "Squat", "StartSpin", "Wall", "Swim", "HeadSl", "DiveIn", "Dokan", "FlyingWait", "Trample", "Damage", "Kick", "Pole", "TouchJump", "Push", "DashTurn", "Slide", "Brake", "Turn", "Run", "Dash",
     "Snooze", "Sleep", "WaitRelax", "TractorBubble",
 ];
 /// what's played by something happening and not by an animation
-const EVENTS: [&str; 25] = [
+const EVENTS: [&str; 114] = [
+    "PackunChokeStart", "Choke", "vCapChoke", "PackunVomit", "vCapVomit",
     "GotShine", "vDemoGetShine", "LifeAlert", "UiItemGet", "CounterLifeMaxLost",
     "Land", "RunL", "RunR", "Accel", "AccelSecond", "RollingLand", "Throw", "Catch", "HitColStatic", "WaterIn", "WaterOut", "PlWaterIn", "PlWaterInMedSlow", "PlWaterOut", "SwimIntoWater", "SwimOutWater", "DokanDirectIn", "DokanIn", "StepLight", "SwimStand",
+    // Knucklotec's
+    "DBSScream", "FingerSnap", "AttackGraspSign", "VoiceAttackOnSand", "GraspImpact", "GraspIce", "VoiceAttackOnIce", "FingerSnapSwoon", "SwoonLv", "SwoonEnd", "SwitchOn", "GraspMove", "GraspMoveCap", "GraspRelease", "GraspMovePain",
+    "HitImpact", "StoneBeat", "GraspMoveHitVoice", "GraspMoveHit", "DamageFlash", "VoiceAttackOnDoubleHand", "Slap", "MapReaction", "DBEVoiceDie01", "DBECollapse",
+    // Madame Broode's and her Chain Chomp's
+    "Breeda:CatchWanwan", "Breeda:Damage", "Breeda:DemoBattleEndFoot1", "Breeda:SlapSign", "Breeda:ThrowWanwan", "Breeda:ThrowWanwanSign", "Breeda:VDamage", "Breeda:VDamage2", "Breeda:VDamageRecover", "Breeda:VDemoBattleEnd00DamageLast", "Breeda:VDemoBattleEnd01Writhe", "Breeda:VDemoBattleEnd03Dead", "Breeda:VDemoBattleStart1stLaugh", "Breeda:VDemoBattleStart2ndZoom", "Breeda:VPanicPull_loop", "Breeda:VPanicStart", "Breeda:VSlapAngry", "Breeda:VSlapSign", "Breeda:VThrowWanwan", "Breeda:VThrowWanwanSign", "BreedaWanwan:AttackEnd", "BreedaWanwan:Chain", "BreedaWanwan:ChainRattleBase", "BreedaWanwan:ChainSub", "BreedaWanwan:DemoBattleEndExplosion", "BreedaWanwan:EmLandM", "BreedaWanwan:HitDull", "BreedaWanwan:SpinAttack", "BreedaWanwan:SpinAttack2", "BreedaWanwan:SwoonLoop", "BreedaWanwan:VBark",
+    // the old-school walls'
+    "Dot:MarioDot:Jump", "Dot:MarioDot:Slip", "Dot:MarioDot:Dead", "Dot:CoinDot:PgGot", "Dot:BlockQuestion2D:Reaction", "Dot:BlockBrickBreak2D:Break", "Dot:Kuribo2D:Stomped", "Dot:Nokonoko2D:Stomped", "Dot:Nokonoko2D:BlowDown", "Dot:Nokonoko2D:HitWall",
+    "Dot:Dokan2D:PgIn", "Dot:Dokan2D:PgOut", "Dot:LifeUpItem2D:Appear", "Dot:LifeUpItem2D:Get",
+    // a zipper's
+    "Zip:MoveBase", "Zip:MoveClose", "Zip:MoveEnd", "Zip:MoveOpen", "Zip:Start",
+    // a power line's
+    "Spark:End", "Spark:Lightning", "Spark:Move", "Spark:MoveStart", "Spark:NoHit", "Spark:PointReach", "Spark:PointThrough", "Spark:Start", "Spark:Wait",
 ];
 /// how Odyssey turns a sound's volume into loudness, measured in its own output, and how loud 3D Land is next to it
 const LOUD: f32 = 1.1 / 127.0;
 const NEXT_TO: f32 = 1.2;
+/// and how loud the old-school walls' tune is: 0.518 of the file's in Odyssey's own output
+const TUNES: f32 = 0.62;
 
 /// a value of the list's
 #[derive(Debug, Clone)]
@@ -159,10 +181,11 @@ pub struct Book {
     plays: HashMap<String, Play>,
     /// by animation: what's played from which frame on
     moves: HashMap<String, Vec<(String, f32)>>,
+    alive: HashMap<String, Vec<(String, f32)>>,
 }
 
 /// the folder w/ the sounds in it, next to the one w/ the models
-fn folder(objects: &Path) -> Option<PathBuf> {
+pub(crate) fn folder(objects: &Path) -> Option<PathBuf> {
     [objects.join("SoundData"), objects.parent()?.join("SoundData"), objects.to_owned()].into_iter().find(|path| path.join("SeDataBase.szs").is_file())
 }
 
@@ -230,7 +253,31 @@ struct Sounds {
 
 impl Sounds {
     fn open(folder: &Path, list: &str, archives: &[&str]) -> Option<Sounds> {
-        let list = std::fs::read(folder.join(list)).ok()?;
+        let archives = archives.iter().filter_map(|name| Archive::open(&folder.join(name))).collect();
+        Self::of(std::fs::read(folder.join(list)).ok()?, archives)
+    }
+
+    /// some creatures have a file of their own, w/ their list and recordings in one
+    fn own(path: &Path) -> Option<Sounds> {
+        let mut file = File::open(path).ok()?;
+        let head = read(&mut file, 0, 0x100)?;
+        let start = u32_at(&head, 12)? as usize;
+        let list = std::fs::read(path).ok()?.get(start..)?.to_vec();
+        let data = block(&list, 0x2002)?.0 + 8;
+        let info = block(&list, 0x2001)?.0 + 8;
+        let table = info + (0..10).find(|i| u16_at(&list, info + 8 * i) == Some(0x2106)).and_then(|i| u32_at(&list, info + 8 * i + 4))? as usize;
+        let mut files = HashMap::new();
+        for i in 0..u32_at(&list, table)? as usize {
+            let at = table + u32_at(&list, table + 8 + 8 * i)? as usize;
+            if u16_at(&list, at)? == 0x220C {
+                let one = at + u32_at(&list, at + 4)? as usize;
+                files.insert(i as u32, ((start + data + u32_at(&list, one + 4)? as usize) as u64, u32_at(&list, one + 8)? as usize));
+            }
+        }
+        Self::of(list, vec![Archive { file, files }])
+    }
+
+    fn of(list: Vec<u8>, archives: Vec<Archive>) -> Option<Sounds> {
         let texts = block(&list, 0x2000)?.0 + 8;
         let mut by_number = Vec::new();
         for i in 0..2 {
@@ -244,7 +291,6 @@ impl Sounds {
             }
         }
         let info = block(&list, 0x2001)?.0 + 8;
-        let archives: Vec<_> = archives.iter().filter_map(|name| Archive::open(&folder.join(name))).collect();
         let mut sounds = Sounds { list, info, names: HashMap::new(), archives, small: HashMap::new(), waves: HashMap::new() };
         let table = sounds.table(0x2100)?;
         for i in 0..u32_at(&sounds.list, table)? as usize {
@@ -518,6 +564,54 @@ fn wave(b: &[u8]) -> Option<Wave> {
     Some(Wave { rate: rate as f32, data: sum.into_iter().map(|v| (v / over) as i16).collect(), again: (looped && again < count).then_some(again) })
 }
 
+/// one of the tunes that are files of their own (BFSTM), both sides in one
+pub(crate) fn stream(objects: &Path, name: &str) -> Option<Arc<Wave>> {
+    let folder = folder(objects)?.join("stream");
+    let path = std::fs::read_dir(folder).ok()?.flatten().map(|one| one.path()).find(|path| path.file_name().is_some_and(|file| file.to_string_lossy().starts_with(&format!("{name}."))))?;
+    recording(&std::fs::read(path).ok()?)
+}
+
+/// such a file's sound, Odyssey's kind or the 3D game's
+pub(crate) fn recording(b: &[u8]) -> Option<Arc<Wave>> {
+    let part = |i: usize| Some((u16_at(b, 0x14 + 12 * i)?, u32_at(b, 0x18 + 12 * i)? as usize));
+    let find = |kind: u16| (0..u16_at(b, 0x10)? as usize).find_map(|i| part(i).filter(|(own, _)| *own == kind)).map(|(_, at)| at + 8);
+    let (info, data) = (find(0x4000)?, find(0x4002)?);
+    let about = info + u32_at(b, info + 4)? as usize;
+    let word = |i: usize| u32_at(b, about + 4 * i).map(|v| v as usize);
+    let (kind, looped, channels) = (*b.get(about)?, *b.get(about + 1)? != 0, *b.get(about + 2)? as usize);
+    let (rate, again, count, blocks, size, each) = (word(1)?, word(2)?, word(3)?, word(4)?, word(5)?, word(6)?);
+    let (last, first) = (word(9)?, data + u32_at(b, about + 0x34)? as usize);
+    if !matches!(b.get(..4)?, b"FSTM" | b"CSTM") || kind != 2 || !(1..=2).contains(&channels) || count > 1 << 24 || each == 0 || rate == 0 {
+        return None;
+    }
+    let table = info + u32_at(b, info + 20)? as usize;
+    let mut sum = vec![0i32; count];
+    for channel in 0..channels {
+        let at = table + u32_at(b, table + 8 + 8 * channel)? as usize;
+        let at = at + u32_at(b, at + 4)? as usize;
+        let factors: Vec<i32> = (0..16).map(|i| Some(u16_at(b, at + 2 * i)? as i16 as i32)).collect::<Option<_>>()?;
+        let (mut one, mut two) = (u16_at(b, at + 34)? as i16 as i32, u16_at(b, at + 36)? as i16 as i32);
+        for (block, out) in sum.chunks_mut(each).enumerate() {
+            let own = if block + 1 == blocks { last } else { size };
+            let mut from = first + block * size * channels + own * channel;
+            for chunk in out.chunks_mut(14) {
+                let head = *b.get(from)?;
+                let (scale, pair) = (1 << (head & 15), (head >> 4 & 7) as usize * 2);
+                for (k, to) in chunk.iter_mut().enumerate() {
+                    let byte = *b.get(from + 1 + k / 2)?;
+                    let bits = if k % 2 == 0 { byte >> 4 } else { byte & 15 } as i32;
+                    let bits = if bits > 7 { bits - 16 } else { bits };
+                    let new = (((bits * scale) << 11) + 1024 + factors[pair] * one + factors[pair + 1] * two >> 11).clamp(-32768, 32767);
+                    (two, one) = (one, new);
+                    *to += new;
+                }
+                from += 8;
+            }
+        }
+    }
+    Some(Arc::new(Wave { rate: rate as f32, data: sum.into_iter().map(|v| (v / channels as i32) as i16).collect(), again: (looped && again < count).then_some(again) }))
+}
+
 /// what's played when a moon is his
 pub const TUNE: &str = "WsdRsBgmJgSubMoon";
 /// and a Life-Up Heart's
@@ -534,13 +628,20 @@ impl Book {
         let all = std::fs::read(folder.join("SeDataBase.szs")).map_err(|error| format!("SeDataBase.szs: {error}"))?;
         let all = unpack(&all).ok_or("SeDataBase.szs can't be unpacked")?;
         let mut sounds = Sounds::open(&folder, "SeData.bfsar", &["SeResourceStd2nd.aras", "SeResourceStdSystem.aras"]).ok_or("SeData.bfsar can't be read")?;
+        let mut own: Vec<_> = ["BossKnuckle.aras", "BossBreeda.aras", "EnemyPackun.aras", "NpcVoiceCap.aras"].iter().filter_map(|name| Sounds::own(&folder.join(name))).collect();
         let mut book = Book::default();
         let mut lists = Vec::new();
         for name in LISTS {
+            let list_name = name;
             let list = file(&all, &format!("{name}.byml")).and_then(|bytes| values(&bytes)).ok_or(format!("SeDataBase.szs has no {name}"))?;
             for action in list.get("ActionInfoList").list() {
                 let name = action.get("Name").text();
-                if MOVES.iter().any(|begin| name.starts_with(begin)) {
+                if LISTS[ALIVE].contains(&list_name) {
+                    let cues = action.get("PlayInfoInActionList").list().iter().map(|one| (format!("{list_name}:{}", one.get("Name").text()), one.get("StartFrame").number(0.0).max(0.0))).collect();
+                    book.alive.insert(format!("{list_name}:{name}"), cues);
+                    continue;
+                }
+                if !LISTS[DOTS..].contains(&list_name) && MOVES.iter().any(|begin| name.starts_with(begin)) {
                     let cues: Vec<(String, f32)> = action.get("PlayInfoInActionList").list().iter().map(|one| (one.get("Name").text().to_owned(), one.get("StartFrame").number(0.0).max(0.0))).collect();
                     // Cappy has sounds of his own for some of Mario's
                     book.moves.entry(name.to_owned()).or_default().extend(cues);
@@ -554,7 +655,7 @@ impl Book {
             for play in list.get("PlayInfoList").list() {
                 let mut name = play.get("Name").text().to_owned();
                 // the pipes' own have no name of theirs in common w/ the moves
-                if from.starts_with("Dokan") {
+                if from.starts_with("Dokan") && *from != "Dokan2D" {
                     let first = play.get("ResourceInfoList").list().first().map_or("", |one| one.get("Name").text());
                     name = match (*from, first) {
                         ("Dokan", "WsMoDokanDirectIn") => "DokanDirectIn".into(),
@@ -562,11 +663,24 @@ impl Book {
                         _ => continue,
                     };
                 }
-                if !wanted.contains(&name) || book.plays.contains_key(&name) {
+                if LISTS[DOTS..].contains(from) {
+                    name = format!("Dot:{from}:{name}");
+                }
+                if *from == "Zipper" {
+                    name = format!("Zip:{name}");
+                }
+                if *from == "ElectricWireMover" {
+                    name = format!("Spark:{name}");
+                }
+                if from.starts_with("Breeda") || LISTS[ALIVE].contains(from) {
+                    name = format!("{from}:{name}");
+                }
+                if !wanted.contains(&name) && !LISTS[ALIVE].contains(from) || book.plays.contains_key(&name) {
                     continue;
                 }
                 let parts: Vec<Part> = play.get("ResourceInfoList").list().iter().filter_map(|one| {
-                    let takes = sounds.takes(one.get("Name").text()).filter(|takes| !takes.is_empty());
+                    let name_of = one.get("Name").text();
+                    let takes = sounds.takes(name_of).filter(|takes| !takes.is_empty()).or_else(|| own.iter_mut().find_map(|own| own.takes(name_of).filter(|takes| !takes.is_empty())));
                     if takes.is_none() {
                         log::debug!("sounds: {} of {name} can't be read", one.get("Name").text());
                     }
@@ -577,7 +691,8 @@ impl Book {
                         delay_random: one.get("DelayRandom").number(0.0),
                         semitones: one.get("DirectPitch").number(0.0),
                         semitones_random: one.get("RandPitch").number(0.0),
-                        loud: one.get("DirectVolume").number(1.0),
+                        // on a wire the camera is far from him: as loud as it was measured there
+                        loud: one.get("DirectVolume").number(1.0) * if ["Spark:Move", "Spark:PointThrough", "Spark:MoveStart"].contains(&name.as_str()) { 0.33 } else if name.starts_with("Dot:") { 0.73 } else { 1.0 },
                         loud_random: one.get("RandVolume").number(0.0),
                         fade: one.get("FadeInFrame").number(0.0),
                         fade_random: one.get("FadeInRandom").number(0.0),
@@ -635,6 +750,8 @@ struct Voice {
 enum Group {
     Move,
     Cap,
+    /// a boss's, until he does something else
+    Boss,
     Free,
 }
 
@@ -646,6 +763,12 @@ pub struct Mixer {
     cappy: f32,
     chance: u32,
     last: HashMap<String, usize>,
+    /// a tune instead of all the game has: where it is, and how far it has taken over
+    tune: Option<(Arc<Wave>, f64)>,
+    over: f32,
+    ending: bool,
+    /// how loud, if it only comes on top and the game's own sounds stay
+    beside: Option<f32>,
 }
 
 const RATE: f64 = crate::AUDIO_SAMPLE_RATE;
@@ -696,6 +819,11 @@ impl Mixer {
             if let Some([slow, fast, low, high]) = part.speed {
                 loud *= low + (high - low) * ((speed - slow) / (fast - slow).max(0.01)).clamp(0.0, 1.0);
             }
+            if group == Group::Boss {
+                let data = &take.wave.data;
+                let power = (data.iter().map(|&v| v as f64 * v as f64).sum::<f64>() / data.len().max(1) as f64).sqrt() * loud as f64;
+                log::debug!("sounds: {name} is {power:.0} loud, {:.1} s, {loud:.2} times", data.len() as f32 / take.wave.rate);
+            }
             let frames = |frames: f32| (frames.max(0.0) as f64 / 60.0 * RATE) as usize;
             let fade = frames(part.fade + between(0.0, part.fade_random));
             let wait = frames(part.delay + between(0.0, part.delay_random));
@@ -723,7 +851,8 @@ impl Mixer {
     }
 
     fn end(&mut self, group: Group) {
-        for voice in self.voices.iter_mut().filter(|voice| voice.group == group) {
+        // a boss's own that end by themselves may
+        for voice in self.voices.iter_mut().filter(|voice| voice.group == group && (group != Group::Boss || voice.wave.again.is_some())) {
             voice.fading = -1.0 / 1200.0;
             voice.group = Group::Free;
         }
@@ -739,7 +868,39 @@ impl Mixer {
         self.voices.clear();
     }
 
+    /// the game's own sound makes room for it in a second, as Odyssey's tracks do, and comes back after it
+    pub(crate) fn tune(&mut self, wave: Option<Arc<Wave>>) {
+        self.ending = wave.is_none();
+        if let Some(wave) = wave {
+            self.beside = None;
+            self.tune = Some((wave, 0.0));
+        }
+    }
+
+    /// one that leaves the game's own sounds alone
+    pub(crate) fn tune_beside(&mut self, wave: Arc<Wave>, loud: f32) {
+        (self.tune, self.ending, self.beside) = (Some((wave, 0.0)), false, Some(loud));
+    }
+
     pub fn mix(&mut self, out: &mut [[i16; 2]]) {
+        if let Some((wave, at)) = &mut self.tune {
+            let (step, every) = (wave.rate as f64 / RATE, if self.ending { -1.0 } else { 1.0 } / RATE as f32);
+            for to in out.iter_mut() {
+                self.over = (self.over + every).clamp(0.0, 1.0);
+                if *at as usize >= wave.data.len() {
+                    *at -= (wave.data.len() - wave.again.unwrap_or(0)) as f64;
+                }
+                let i = *at as usize;
+                let (one, two) = (wave.data[i] as f32, wave.data.get(i + 1).copied().unwrap_or(0) as f32);
+                let value = (one + (two - one) * at.fract() as f32) * self.beside.unwrap_or(TUNES) * self.over;
+                *at += step;
+                let stays = if self.beside.is_some() { 1.0 } else { 1.0 - self.over };
+                *to = to.map(|own| (own as f32 * stays + value).clamp(-32768.0, 32767.0) as i16);
+            }
+            if self.ending && self.over == 0.0 {
+                self.tune = None;
+            }
+        }
         for voice in &mut self.voices {
             let near = voice.far.map_or(1.0, |far| self.cappy.powf(far));
             let data = &voice.wave.data;
@@ -787,6 +948,9 @@ impl Mixer {
     }
 }
 
+/// Mario w/ one health left: the animation, the frames of a round of it, and what is only heard in the first one
+const TIRED: (&str, f32, &str) = ("DamageWait", 120.0, "LifeAlert");
+
 /// what Mario and Cappy are doing, for their sounds
 #[derive(Debug, Clone, Default)]
 pub struct Moves {
@@ -808,6 +972,11 @@ impl Moves {
             log::trace!("sounds: move {action}, {} sounds", self.next.len());
         } else {
             self.frame += 2.0;
+        }
+        // out of breath he goes on breathing; the alarm in it comes once
+        if self.action == TIRED.0 && self.frame >= TIRED.1 {
+            self.frame -= TIRED.1;
+            self.next = book.moves.get(TIRED.0).into_iter().flatten().filter(|(name, _)| name != TIRED.2).cloned().collect();
         }
         let frame = self.frame;
         self.next.retain(|(name, from)| {
@@ -843,6 +1012,28 @@ impl Moves {
 /// something that makes a sound once
 pub fn event(mixer: &mut Mixer, book: &Book, name: &str, speed: f32) {
     mixer.play(book, name, Group::Free, speed, true);
+}
+
+/// one of a boss's; what goes on and on ends w/ `boss_stops`
+pub fn boss(mixer: &mut Mixer, book: &Book, name: &str) {
+    boss_at(mixer, book, name, 1.0);
+}
+
+/// w/ how fast it goes, a frame of Odyssey's: some are louder then
+pub fn boss_at(mixer: &mut Mixer, book: &Book, name: &str, speed: f32) {
+    mixer.play(book, name, Group::Boss, speed, true);
+}
+
+/// what's heard of one of the kingdoms' at those frames of what it does
+pub(crate) fn alive(system: &mut crate::System, whose: &str, does: &str, now: impl Fn(f32) -> bool) {
+    let Some(book) = system.odyssey.heard() else { return };
+    for (name, _) in book.alive.get(&format!("{whose}:{does}")).into_iter().flatten().filter(|(_, frame)| now(*frame)) {
+        boss(&mut system.mixer, &book, name);
+    }
+}
+
+pub fn boss_stops(mixer: &mut Mixer) {
+    mixer.end(Group::Boss);
 }
 
 /// 1 while the game is shown in a shop

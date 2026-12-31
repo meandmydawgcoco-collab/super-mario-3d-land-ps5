@@ -17,7 +17,7 @@ pub use spots::SPOTS;
 
 /// names the game knows for turning things, w/o there being any: one for each moon, so each can look its own way, and the
 /// last for a Life-Up Heart
-const NAMES: [&str; 10] = [
+pub(crate) const NAMES: [&str; 10] = [
     "OtherRotateParts", "OtaRotateParts", "IwasaRotateParts", "MotokuraRotateParts", "MurataRotateParts",
     "HayashidaRotateParts", "HiratakeRotateParts", "HishinumaRotateParts", "KakinumaRotateParts", "MatsuzakiRotateParts",
 ];
@@ -27,7 +27,7 @@ const HEART: usize = MOST;
 /// another number makes the files anew
 const VERSION: &str = "9";
 /// how fast one turns, in tenths of a degree
-const TURN: i32 = 360;
+pub(crate) const TURN: i32 = 360;
 
 /// where the levels w/ moons in them are kept
 pub fn dir(data_dir: &Path) -> PathBuf {
@@ -63,14 +63,14 @@ pub(crate) fn make(title: &Title, dir: &Path) {
         }
         let stage = |level: &spots::Level| -> Result<(), String> {
             let (name, scenario) = (level.stage, level.scenario);
-            let things: Vec<Thing> = level.all().map(|(which, spot)| (spot, NAMES[which])).map(|(spot, name)| Thing { name, at: spot.map(f32::from), arg1: Some(TURN) }).collect();
+            let things: Vec<Thing> = level.all().map(|(which, spot)| (spot, NAMES[which])).map(|(spot, name)| Thing { name, at: spot.map(f32::from), arg0: None, arg1: Some(TURN) }).collect();
             let bytes = refill(read(&format!("StageData/{name}Map{scenario}.szs"))?, &things).ok_or_else(|| format!("{name} isn't what it should be"))?;
             std::fs::write(romfs.join("StageData").join(format!("{name}Map{scenario}.szs")), pack(&bytes)).map_err(|error| error.to_string())
         };
         std::thread::scope(|scope| {
             let parts: Vec<_> = SPOTS.chunks(SPOTS.len().div_ceil(4)).map(|part| scope.spawn(move || {
                 // a level that can't have them stays as it is
-                part.iter().for_each(|one| if let Err(error) = stage(one) { log::warn!("moons: none in {}, {error}", one.stage) })
+                part.iter().filter(|one| ![crate::newworld::STAGE, crate::marsh::STAGE, crate::orchard::STAGE, crate::reef::STAGE, crate::kiln::STAGE, crate::glacier::STAGE, crate::folds::STAGE, crate::board::STAGE, crate::canyon::STAGE, crate::library::STAGE, crate::marble::STAGE, crate::harbor::STAGE, crate::train::STAGE, crate::kingdom::CAP].contains(&one.stage)).for_each(|one| if let Err(error) = stage(one) { log::warn!("moons: none in {}, {error}", one.stage) })
             })).collect();
             parts.into_iter().try_for_each(|part| part.join().map_err(|_| "it went wrong".to_owned()))
         })?;
@@ -111,9 +111,6 @@ fn own_list(which: usize) -> u32 {
         slot => HEARTS + LISTS + (slot - 6) * LIST,
     }
 }
-
-/// how many items a level can animate: the game has places for 32 and doesn't check, 3-1 needs more w/ the moons
-const PLACES: u32 = 0x003A_94BC;
 
 /// how high one is, and how near Mario's middle or Cappy has to come
 const HIGH: f32 = 140.0;
@@ -202,6 +199,29 @@ impl Moons {
         })
     }
 
+    /// the level's name, once one of its moons was seen
+    pub(crate) fn stage(&self) -> Option<&'static str> {
+        self.stage.map(|stage| SPOTS[stage].stage)
+    }
+
+    /// the level's moons that were found: a bit for each
+    pub(crate) fn bits(&self) -> u16 {
+        self.stage.and_then(|stage| self.found.as_ref()?.get(&Self::called(stage)).copied()).unwrap_or(0)
+    }
+
+    /// what one of the level's moons that weren't found yet is called, another one for another number
+    pub(crate) fn unfound(&self, which: usize) -> Option<&'static str> {
+        let level = &SPOTS[self.stage?];
+        let left: Vec<usize> = (0..level.spots.len()).filter(|i| self.bits() >> i & 1 == 0).collect();
+        Some(level.titles[*left.get(which % left.len().max(1))?])
+    }
+
+    /// how many of a level's were found, and how many it has
+    pub(crate) fn of(&self, stage: &str) -> (u32, usize) {
+        let Some(at) = SPOTS.iter().position(|level| level.stage == stage) else { return (0, 0) };
+        (self.found.as_ref().and_then(|found| found.get(&Self::called(at))).map_or(0, |bits| bits.count_ones()), SPOTS[at].spots.len())
+    }
+
     /// how many were found of how many
     pub fn total(&mut self, system: &System) -> (u32, usize) {
         let found = self.found(system);
@@ -231,9 +251,6 @@ impl Moons {
 
     /// once a frame, after the game's own
     pub(crate) fn frame(&mut self, system: &mut System) {
-        if system.memory.read32(PLACES) == 32 {
-            system.memory.write32_privileged(PLACES, 128);
-        }
         let Some((mario, _, _)) = crate::odyssey::player(system) else {
             if self.wait > 0 {
                 let (found, block) = (self.found.take(), self.block);

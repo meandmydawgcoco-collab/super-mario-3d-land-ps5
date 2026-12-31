@@ -36,6 +36,14 @@ const PLUNGE: f32 = 90.0;
 const ROLL_IN: f32 = 40.0;
 const DEEP: f32 = 150.0;
 const STEPS: u32 = 19;
+/// the table of the game's cannons Mario gets into, and what one does with him: he comes to its middle, he goes in, it turns
+/// to where it shoots
+const CANNON: u32 = 0x003C_7130;
+const CANNON_READY: u32 = 0x003F_2834;
+const CANNON_IN: u32 = 0x003F_2838;
+const CANNON_TURNS: u32 = 0x003F_283C;
+/// in a cannon: steps left in which he stands on it
+const CANNON_TOUCH: u32 = 0x64;
 
 #[derive(Debug, Clone, Default)]
 pub struct Pipes {
@@ -61,8 +69,19 @@ impl Pipes {
 
     /// the animation to show over the game's, None when he isn't going in. Once a step, with the name of the move Mario
     /// is in and the one before
-    pub fn step(&mut self, system: &mut System, page: u32, at: [f32; 3], before: &str, now: &str) -> Option<&'static str> {
+    pub fn step(&mut self, system: &mut System, page: u32, at: [f32; 3], before: &str, now: &str, [through, cannons]: [bool; 2]) -> Option<&'static str> {
         self.crouch = self.crouch.saturating_sub(1);
+        if let Some((cannon, _)) = self.inside.filter(|&(one, _)| system.memory.mapping_at(one).is_some() && system.memory.read32(one) == CANNON) {
+            return self.loads(system, page, cannon);
+        }
+        if cannons {
+            if let Some(shows) = self.cannon(system, page, at, before, now) {
+                return Some(shows);
+            }
+        }
+        if !through && self.inside.is_none() {
+            return None;
+        }
         if let Some((pipe, steps)) = self.inside {
             if system.memory.mapping_at(pipe + CLOSED).is_none() || system.memory.read32(pipe) != PIPE {
                 self.inside = None;
@@ -117,6 +136,57 @@ impl Pipes {
             return Some(if side { "Rolling" } else { "HipDrop" });
         }
         None
+    }
+
+    /// a pound over a cannon: the game is told that he crouches on it, and as soon as it takes him he goes on down
+    fn cannon(&mut self, system: &mut System, page: u32, at: [f32; 3], before: &str, now: &str) -> Option<&'static str> {
+        if self.inside.is_some() {
+            return None;
+        }
+        if now == "HipDrop" {
+            for cannon in cannons(system) {
+                let Some(place) = place(system, cannon) else { continue };
+                let up = at[1] - place[1] - TOP;
+                if system.memory.read32(cannon + MARIO) == 0 && (at[0] - place[0]).hypot(at[2] - place[2]) < WIDE && (-10.0..NEAR).contains(&up) {
+                    log::debug!("pipes: pounding into the cannon {cannon:x}, {up:.0} over it");
+                    system.memory.write32(cannon + CANNON_TOUCH, 3);
+                    self.crouch = 4;
+                }
+            }
+        }
+        if now.starts_with("Dokan") && before.starts_with("HipDrop") {
+            let cannon = cannons(system).into_iter().find(|&one| system.memory.read32(one + MARIO) != 0 && matches!(keeper(system, one), Some(CANNON_READY | CANNON_IN)))?;
+            log::debug!("pipes: in at once, the cannon {cannon:x}");
+            self.inside = Some((cannon, 0));
+            self.from = at;
+            self.crouch = 0;
+            return self.loads(system, page, cannon);
+        }
+        None
+    }
+
+    /// on his way down in a cannon
+    fn loads(&mut self, system: &mut System, page: u32, cannon: u32) -> Option<&'static str> {
+        let steps = self.inside.map_or(0, |(_, steps)| steps) + 1;
+        if !matches!(keeper(system, cannon), Some(CANNON_READY | CANNON_IN)) || system.memory.read32(cannon + MARIO) == 0 || steps > STEPS {
+            self.inside = None;
+            return None;
+        }
+        self.inside = Some((cannon, steps));
+        self.place(system, page, cannon, steps, false);
+        // the game notes how he stands in the first step, the rest of that phase would only hold him at the rim
+        if steps == 2 && keeper(system, cannon) == Some(CANNON_READY) {
+            phase(system, cannon, CANNON_IN);
+        }
+        // he's in, like at the end of the game's animation
+        if keeper(system, cannon) == Some(CANNON_IN) && steps as f32 * PLUNGE > DEEP + NEAR {
+            if let Some(mario) = pointer(system, cannon + MARIO) {
+                call(system, mario, 0x6C, &[mario]);
+            }
+            phase(system, cannon, CANNON_TURNS);
+            self.inside = None;
+        }
+        Some("HipDrop")
     }
 
     /// a pipe in a wall: the game has him push against it and stand there for a moment, Odyssey takes him in as he comes
@@ -264,6 +334,13 @@ pub(crate) fn actors(system: &mut System) -> Vec<u32> {
         }
     }
     found
+}
+
+/// the cannons of the level
+fn cannons(system: &mut System) -> Vec<u32> {
+    let mut all = actors(system);
+    all.retain(|&one| system.memory.read32(one) == CANNON && system.memory.read8(one + 0x54) == 0);
+    all
 }
 
 /// the pipes of the level

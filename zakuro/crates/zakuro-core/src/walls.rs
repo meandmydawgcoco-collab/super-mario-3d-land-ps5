@@ -55,6 +55,11 @@ impl Around {
         self.first(from, along).is_some_and(|(.., floor)| floor == LAVA)
     }
 
+    /// and how far along that line it is
+    pub fn to_lava(&self, from: V, along: V) -> Option<f32> {
+        self.first(from, along).filter(|(.., floor)| *floor == LAVA).map(|(near, ..)| near)
+    }
+
     fn first(&self, from: V, along: V) -> Option<(f32, V, u32)> {
         let (mut near, mut front) = (1.0, None);
         for (rows, t) in &self.0 {
@@ -137,6 +142,28 @@ impl Walls {
             }
         }
         Around(found)
+    }
+
+    /// all of the level's solid triangles as they are now: what kind of floor, and the corners. For tests
+    pub fn everything(&mut self, system: &mut System) -> Vec<(u32, [V; 3])> {
+        let Some((_, ground, _)) = crate::odyssey::player(system) else { return Vec::new() };
+        let collider = system.memory.read32(ground - 0x4B0 + 8);
+        self.around(system, collider, [0.0; 3], 1e9).0.into_iter().filter_map(|(rows, t)| {
+            let cross = |a: V, b: V| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+            let (one, two) = (cross(t.edges[0], t.front), cross(t.edges[1], t.front));
+            let to = |way: V| {
+                let part = t.height / dot(way, t.edges[2]);
+                std::array::from_fn::<f32, 3, _>(|i| t.at[i] + way[i] * part)
+            };
+            // back into the world: the rows are a turn and one size for all, moved along
+            let size = dot([rows[0][0], rows[0][1], rows[0][2]], [rows[0][0], rows[0][1], rows[0][2]]);
+            let out = |p: V| -> V {
+                let q: V = std::array::from_fn(|i| p[i] - rows[i][3]);
+                std::array::from_fn(|c| (0..3).map(|r| rows[r][c] * q[r]).sum::<f32>() / size)
+            };
+            let corners = [out(t.at), out(to(two)), out(to(one))];
+            corners.iter().flatten().all(|v| v.is_finite()).then_some((t.floor, corners))
+        }).collect()
     }
 
     fn parts(&self, system: &mut System) -> Vec<u32> {

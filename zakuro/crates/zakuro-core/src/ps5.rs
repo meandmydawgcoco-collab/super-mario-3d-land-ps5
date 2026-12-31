@@ -41,9 +41,90 @@ extern "C" {
     fn zakuro_ps5_audio_stop();
 }
 
-fn report(message: &str) {
+/// straight to storage, the caller waits for it: while the app starts and ends, so the last line outlives a crash
+fn report_now(message: &str) {
     if let Ok(message) = CString::new(message) {
         unsafe { zakuro_ps5_log(message.as_ptr()) };
+    }
+}
+
+/// while the game runs: storage takes milliseconds a line, so another thread writes what's there in one go. The picture never waits
+static LATER: std::sync::Mutex<Option<std::sync::mpsc::SyncSender<String>>> = std::sync::Mutex::new(None);
+
+fn report(message: &str) {
+    let later = LATER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match &*later {
+        // full, a line is lost rather than waited for
+        Some(lines) => drop(lines.try_send(message.to_owned())),
+        None => {
+            drop(later);
+            report_now(message);
+        }
+    }
+}
+
+/// from here on lines are written by the side, till it's dropped: what's left is written then
+struct Aside(Option<std::thread::JoinHandle<()>>);
+
+impl Aside {
+    fn begin() -> Aside {
+        let (lines, written) = std::sync::mpsc::sync_channel::<String>(1024);
+        let thread = std::thread::Builder::new().name("log".into()).stack_size(1 << 18).spawn(move || {
+            while let Ok(first) = written.recv() {
+                report_now(&together(first, written.try_iter().take(255)));
+                // the next ones gather meanwhile
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        });
+        match thread {
+            Ok(thread) => {
+                *LATER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(lines);
+                Aside(Some(thread))
+            }
+            Err(_) => Aside(None),
+        }
+    }
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        *LATER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// lines as one text, the same one again and again only counted
+fn together(first: String, more: impl Iterator<Item = String>) -> String {
+    let (mut text, mut last, mut again) = (first.clone(), first, 0);
+    for line in more {
+        if line == last {
+            again += 1;
+            continue;
+        }
+        if again > 0 {
+            text += &format!(" (and {again} more)");
+            again = 0;
+        }
+        text.push('\n');
+        text += &line;
+        last = line;
+    }
+    if again > 0 {
+        text += &format!(" (and {again} more)");
+    }
+    text
+}
+
+#[cfg(test)]
+mod log_tests {
+    #[test]
+    fn the_same_line_is_only_counted() {
+        let of = |lines: &[&str]| super::together(lines[0].into(), lines[1..].iter().map(|line| line.to_string()));
+        assert_eq!(of(&["a"]), "a");
+        assert_eq!(of(&["a", "a", "a", "b", "a"]), "a (and 2 more)\nb\na");
+        assert_eq!(of(&["a", "b", "b"]), "a\nb (and 1 more)");
     }
 }
 
@@ -529,6 +610,12 @@ fn run(game: &Path, update: Option<PathBuf>, code: Option<PathBuf>, data_dir: &P
         romfs_mods: app("romfs_mods") == 1,
         // they go into the levels before the game starts
         moons: std::fs::read_to_string(data_dir.join("mario-3d-land-ps5.txt")).is_ok_and(|text| ["odyssey_moons = 1", "odyssey_moves = 2"].iter().all(|line| text.lines().any(|have| have.trim() == *line))),
+        enemies: std::fs::read_to_string(data_dir.join("mario-3d-land-ps5.txt")).map_or(0, |text| crate::switches::Switches::load(|key| text.lines().filter_map(|line| line.split_once('=')).find(|(name, _)| name.trim() == key).map(|(_, value)| value.trim() != "0")).enemies()),
+        bosses: std::fs::read_to_string(data_dir.join("mario-3d-land-ps5.txt")).is_ok_and(|text| ["new_bosses = 1", "odyssey_moves = 2"].iter().all(|line| text.lines().any(|have| have.trim() == *line))).then(|| data_dir.join("odyssey")),
+        lines: std::fs::read_to_string(data_dir.join("mario-3d-land-ps5.txt")).is_ok_and(|text| ["power_lines = 1", "odyssey_moves = 2"].iter().all(|line| text.lines().any(|have| have.trim() == *line))).then(|| data_dir.join("odyssey")),
+        zippers: std::fs::read_to_string(data_dir.join("mario-3d-land-ps5.txt")).is_ok_and(|text| ["zippers = 1", "odyssey_moves = 2"].iter().all(|line| text.lines().any(|have| have.trim() == *line))).then(|| data_dir.join("odyssey")),
+        old_school: std::fs::read_to_string(data_dir.join("mario-3d-land-ps5.txt")).is_ok_and(|text| ["old_school = 1", "odyssey_moves = 2"].iter().all(|line| text.lines().any(|have| have.trim() == *line))).then(|| data_dir.join("odyssey")),
+        kingdoms: std::fs::read_to_string(data_dir.join("mario-3d-land-ps5.txt")).is_ok_and(|text| ["odyssey_kingdoms = 1", "odyssey_moons = 1", "odyssey_moves = 2"].iter().all(|line| text.lines().any(|have| have.trim() == *line))).then(|| data_dir.join("odyssey")),
         interpolate: app("interpolate") == 1,
         language: [1, 2, 3, 4, 5][usize::from(app("language")).min(4)],
         ..Config::default()
@@ -552,6 +639,7 @@ fn run(game: &Path, update: Option<PathBuf>, code: Option<PathBuf>, data_dir: &P
     // test builds: how evenly frames reach the display, and how long the game's own work takes, for the log
     let mut handed = std::time::Instant::now();
     let (mut gaps, mut work) = (Vec::<f32>::new(), Vec::<f32>::new());
+    let mut _aside = None;
     loop {
         let began = std::time::Instant::now();
         let sample = pad.poll();
@@ -604,6 +692,7 @@ fn run(game: &Path, update: Option<PathBuf>, code: Option<PathBuf>, data_dir: &P
         if early {
             report(&format!("frame {frames}: emulated, drawing it"));
         }
+        let played = began.elapsed();
         let mut effects = Effects::default();
         if !paused {
             extras.frame(&mut system, frames, &mut effects);
@@ -655,6 +744,7 @@ fn run(game: &Path, update: Option<PathBuf>, code: Option<PathBuf>, data_dir: &P
             }
             sound.push(&heard);
         }
+        let done = began.elapsed();
         let (top, bottom) = (shown(&mut system, zakuro_common::Screen::Top), shown(&mut system, zakuro_common::Screen::Bottom));
         let (((top_pixels, top_width, top_height), top_gpu), ((bottom_pixels, bottom_width, bottom_height), bottom_gpu)) = (top, bottom);
         let empty = ScreenImage { width: 0, height: 0, pixels: &[], gpu: None };
@@ -667,6 +757,12 @@ fn run(game: &Path, update: Option<PathBuf>, code: Option<PathBuf>, data_dir: &P
             empty,
             extras.overlay(screen_size.0, screen_size.1).as_ref().unwrap_or(&overlay),
         )?;
+        // a picture that stood still long enough to see says what took so long
+        let whole = began.elapsed();
+        if whole.as_millis() >= 60 && frames >= 5 {
+            let ms = |time: std::time::Duration| time.as_secs_f32() * 1000.0;
+            report(&format!("slow: frame {frames} took {:.0} ms: the game {:.0}, ours {:.0}, the picture {:.0}", ms(whole), ms(played), ms(done - played), ms(whole - done)));
+        }
         if option_env!("ZAKURO_TEST_AUTOPLAY").is_some() {
             gaps.push(handed.elapsed().as_secs_f32() * 1000.0);
             handed = std::time::Instant::now();
@@ -692,7 +788,11 @@ fn run(game: &Path, update: Option<PathBuf>, code: Option<PathBuf>, data_dir: &P
             report(&format!("start-up screen hidden after frame {frames}: {hidden:#x}"));
         }
         frames += 1;
-        // the first minute only, to see how a start went: writing the log makes one frame late
+        // the first frames are written while they're waited for, in case one of them crashes
+        if frames == 5 {
+            _aside = Some(Aside::begin());
+        }
+        // the first minute only, to see how a start went
         if frames % 600 == 0 && frames <= 3600 {
             report(&format!("{frames} frames"));
         }

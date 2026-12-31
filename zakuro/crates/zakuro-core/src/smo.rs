@@ -2,7 +2,7 @@
 //! the Odyssey movement in Super Mario 3D Land: Mario's animations, carried over to 3D Land's skeleton, and Cappy.
 //! Nothing of it is stored or passed on, it goes from the player's folder into the running game's memory.
 
-use crate::poses::{Bone, Clip};
+use crate::poses::{Bone, Clip, PARTS};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +26,8 @@ pub struct Smo {
     moves: Vec<u8>,
     /// where each animation lies in `moves`
     list: HashMap<String, usize>,
+    /// the same for his left and right hand, if they're there
+    hands: [Option<(HashMap<String, usize>, Vec<u8>)>; 2],
     joints: Vec<Joint>,
     /// Cappy as he's thrown, if his files are there
     pub cappy: Option<Model>,
@@ -75,7 +77,11 @@ impl Smo {
         let moves = load("PlayerAnimation")?;
         let list = animations(&moves).ok_or("PlayerAnimation.szs has no animations")?;
         let joints = skeleton(&load("Mario")?).ok_or("Mario.szs has no skeleton")?;
-        let cap = |name: &str, pictures: &str| cappy(&load(name).ok()?, &load("CapManHeroEyes").ok()?, &load(pictures).ok()?, name);
+        let hands = ["L", "R"].map(|side| load(&format!("PlayerAnimationHand{side}")).ok().and_then(|moves| Some((animations(&moves)?, moves))));
+        if hands.iter().any(Option::is_none) {
+            log::warn!("Odyssey's files: there is nothing on what Mario's hands do, they stay fists");
+        }
+        let cap = |name: &str, pictures: &str| cappy(&load(name).ok()?, &load("CapManHeroEyes").ok()?, &load(pictures).ok()?, name, [1.0; 3]);
         let mut cappy = cap("MarioCap", "MarioHeadTexture");
         if let Some(cappy) = &mut cappy {
             cappy.luigi = cap("MarioColorLuigiCap", "MarioColorLuigiHeadTexture").map(Box::new);
@@ -94,7 +100,7 @@ impl Smo {
         if moon.is_none() {
             log::warn!("Odyssey's files: there is no Power Moon to read in them");
         }
-        Ok(Smo { moves, list, joints, cappy, moon })
+        Ok(Smo { moves, list, hands, joints, cappy, moon })
     }
 
     /// one of Mario's animations for a skeleton like 3D Land's, `frames` long (half of Odyssey's frames if None, it runs twice
@@ -140,6 +146,7 @@ impl Smo {
         // where neck and shoulders are on the back, they move on it: more than 3D Land's own do
         let hung: Vec<bool> = onto.iter().map(|joint| ["Head", "ArmL1", "ArmR1"].contains(&joint.name.as_str())).collect();
         let mut hangs: Vec<Vec<Place>> = vec![Vec::new(); onto.len()];
+        let mut held: Vec<[f32; 2]> = Vec::new();
         for step in 0..=steps {
             let mut time = step as f32 / steps as f32 * long * rounds;
             if rounds != 1.0 && time > 0.0 {
@@ -155,6 +162,9 @@ impl Smo {
                     (moved, time) = (&round, (time - long) % 9.0);
                 }
             }
+            // in the hop of a roll he's round already
+            let doing = if hop && step as f32 * 2.0 > long { "Rolling" } else { name };
+            held.extend(self.open_hands(doing, time).map(|open| [if open[0] { 10.0 } else { 0.0 }, if open[1] { -48.0 } else { -58.0 }]));
             let pose = world(&self.joints, |i| match &moved[i] {
                 Some(track) => track.at(b, time, &self.joints[i]),
                 None => (self.joints[i].turn, self.joints[i].place),
@@ -224,6 +234,19 @@ impl Smo {
                     hold_on(&mut now, &spots, arm);
                 }
             }
+            // the poles here are square and thicker than Odyssey's, and so is his head: out of them, his hands flat on their sides
+            if called.starts_with("SquarePole") || matches!(called, "TreeWait" | "TreeTurn") {
+                spots.iter_mut().for_each(|spot| spot[2] -= POLE.0);
+                if let Some(place) = places.last_mut() {
+                    place[2] -= POLE.0;
+                }
+                let of = |name: &str| onto.iter().position(|joint| joint.name == name);
+                for arm in [["ArmL1", "ArmL2", "HandL"], ["ArmR1", "ArmR2", "HandR"]] {
+                    let [Some(upper), Some(lower), Some(hand)] = arm.map(of) else { continue };
+                    let at = spots[hand];
+                    reach(&mut now, &spots, [upper, lower, hand], [POLE.1.copysign(at[0]), at[1], at[2].max(-POLE.2)]);
+                }
+            }
             for (i, joint) in onto.iter().enumerate() {
                 let over = joint.parent.map(|parent| now[parent]);
                 if of[i].is_none() {
@@ -236,6 +259,14 @@ impl Smo {
         }
         // the long ones, asleep and so on, move slowly: fewer keys do
         let near = if frames > 150.0 { 4.0 } else { 1.0 };
+        // where this one is says which of the shapes of his hands are to be seen
+        let parts = (held.len() == steps + 1).then(|| Bone {
+            name: PARTS.into(),
+            turn: [0, 1, 2].map(|_| vec![(0.0, 0.0, 0.0)]),
+            place: Some([0, 1].map(|k| keys(&held.iter().map(|hand| hand[k]).collect::<Vec<_>>(), 0.01, looped))).map(|[x, y]| [x, y, vec![(0.0, 4.0, 0.0)]]),
+            moved: None,
+            size: None,
+        });
         let bones = onto.iter().enumerate().filter(|(i, _)| of[*i].is_some()).map(|(i, joint)| Bone {
             name: joint.name.clone(),
             turn: [0, 1, 2].map(|k| keys(&turns[i].iter().map(|turn| turn[k]).collect::<Vec<_>>(), 0.004 * near, looped)),
@@ -243,7 +274,30 @@ impl Smo {
             moved: hung[i].then(|| [0, 1, 2].map(|k| keys(&hangs[i].iter().map(|place| place[k]).collect::<Vec<_>>(), 0.05 * near, looped))),
             size: Some([0, 1, 2].map(|k| keys(&sizes[i].iter().map(|size| size[k]).collect::<Vec<_>>(), 0.004, looped))),
         });
-        Some(Clip { name: called.into(), frames, looped, bones: bones.collect() })
+        Some(Clip { name: called.into(), frames, looped, bones: bones.chain(parts).collect() })
+    }
+
+    /// whether his left and right hand are open there: the middle finger tells
+    fn open_hands(&self, name: &str, time: f32) -> Option<[bool; 2]> {
+        let mut open = [false; 2];
+        for (k, side) in ["L", "R"].into_iter().enumerate() {
+            let (list, b) = self.hands[k].as_ref()?;
+            let at = *list.get(name)?;
+            let (tracks, count) = (u64_at(b, at + 0x30)?, u16_at(b, at + 0x58)? as usize);
+            let time = time.min(u32_at(b, at + 0x4C)? as f32);
+            let mut bent = 0.0;
+            for i in 0..count.min(40) {
+                let track = Track::read(b, tracks + i * 0x28)?;
+                if track.name.strip_suffix(side).is_some_and(|finger| ["MiddleFinger1", "MiddleFinger2"].contains(&finger)) {
+                    let none = Joint { name: String::new(), parent: None, turn: from_angles([0.0; 3]), place: [0.0; 3] };
+                    let turn = track.at(b, time, &none).0;
+                    let round = turn[0][0] + turn[1][1] + turn[2][2];
+                    bent += ((round - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees();
+                }
+            }
+            open[k] = bent < 50.0;
+        }
+        Some(open)
     }
 }
 
@@ -254,6 +308,9 @@ const HOP_HIGH: f32 = 44.0;
 /// where the top of an edge he holds on to is, from where he'd stand on it: this high the middle of a hand on it, and this
 /// near its corner
 const GRIP: (f32, f32) = (7.0, -27.0);
+
+/// how far he moves away from the middle of a square pole, how far from there his hands are to the sides, and at most towards him
+const POLE: (f32, f32, f32) = (21.0, 32.0, 12.0);
 
 /// how much higher he has to be for an arm to reach it, not quite stretched
 fn short(spots: &[Place], [upper, lower, hand]: [usize; 3]) -> f32 {
@@ -269,12 +326,16 @@ fn short(spots: &[Place], [upper, lower, hand]: [usize; 3]) -> f32 {
 
 /// Odyssey bends his arms so the hands are on the edge, its animations have them lower
 fn hold_on(now: &mut [Turn], spots: &[Place], arm: [usize; 3]) {
-    let [upper, lower, hand] = arm;
-    let (from, elbow, at) = (spots[upper], spots[lower], spots[hand]);
+    let at = spots[arm[2]];
     if at[1] >= GRIP.0 {
         return;
     }
-    let to = [at[0], GRIP.0, at[2].min(GRIP.1)];
+    reach(now, spots, arm, [at[0], GRIP.0, at[2].min(GRIP.1)]);
+}
+
+/// bends an arm so its hand is there
+fn reach(now: &mut [Turn], spots: &[Place], [upper, lower, hand]: [usize; 3], to: Place) {
+    let (from, elbow, at) = (spots[upper], spots[lower], spots[hand]);
     let less = |a: Place, b: Place| -> Place { std::array::from_fn(|k| a[k] - b[k]) };
     let dot = |a: Place, b: Place| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let long = |a: Place| dot(a, a).sqrt().max(1e-4);
@@ -524,7 +585,7 @@ fn curve_at(b: &[u8], at: usize, time: f32) -> Option<f32> {
 }
 
 /// Mario's cap w/ open eyes on it. The picture: the cap's at the left, repeating downwards, the lids' and the pupils' at the right
-fn cappy(cap: &[u8], eyes: &[u8], pictures: &[u8], name: &str) -> Option<Model> {
+fn cappy(cap: &[u8], eyes: &[u8], pictures: &[u8], name: &str, tint: [f32; 3]) -> Option<Model> {
     // where the game hangs the eyes on the cap (InitPartsFixInfoEye)
     let hang = |at: Place| [at[0] * 1.5, at[1] * 1.5 + 15.0, at[2] * 1.5 + 42.0];
     let mut whole = Model { corners: Vec::new(), triangles: Vec::new(), texture: vec![0; PICTURE.0 * PICTURE.1 * 2], luigi: None };
@@ -534,7 +595,22 @@ fn cappy(cap: &[u8], eyes: &[u8], pictures: &[u8], name: &str) -> Option<Model> 
         whole.corners.extend(corners);
         whole.triangles.extend(triangles.into_iter().map(|triangle| triangle.map(|i| i + first)));
     };
-    add(shape(cap, &format!("{name}__CapMT")).or_else(|| shape(cap, "MarioCap__CapMT"))?, &|c| Corner { uv: [c.uv[0] * 0.498 + 0.001, 1.0 - c.uv[1]], ..c });
+    // everything the cap is made of, its pictures side by side; glass would be black here
+    let parts: Vec<(String, String)> = shapes(cap)?.into_iter().filter(|(shape, _)| !shape.contains("Glass")).map(|(shape, picture)| (shape, picture.unwrap_or_default())).collect();
+    let mut names: Vec<String> = Vec::new();
+    for (_, picture) in &parts {
+        if !names.contains(picture) {
+            names.push(picture.clone());
+        }
+    }
+    let cells = if names.len() == 1 { 1 } else { 2 };
+    for (part, picture) in &parts {
+        let which = names.iter().position(|name| name == picture)?.min(3);
+        let (left, top) = ((which % cells) as f32, (which / cells) as f32);
+        let inside = |v: f32| if cells == 1 { v } else if (0.0..=1.0).contains(&v) { v.clamp(0.01, 0.99) } else { v.rem_euclid(1.0).clamp(0.01, 0.99) };
+        let (corners, triangles) = shape(cap, part)?;
+        add((corners, triangles), &|c| Corner { uv: [(inside(c.uv[0]) + left) / cells as f32 * 0.498 + 0.001, 1.0 - (inside(c.uv[1]) + top) / cells as f32], ..c });
+    }
     for name in ["EyeOpenLeft__EyesMT", "EyeOpenRight__EyesMT"] {
         add(shape(eyes, name)?, &|c| Corner { at: hang(c.at), uv: [0.5 + c.uv[0] * 0.25, 1.0 - c.uv[1] * 0.5], ..c });
     }
@@ -543,14 +619,19 @@ fn cappy(cap: &[u8], eyes: &[u8], pictures: &[u8], name: &str) -> Option<Model> 
     for name in ["EyePupil__EyePupilLeftMT", "EyePupil__EyePupilRightMT"] {
         add(shape(eyes, name)?, &|c| Corner { at: hang(c.at), uv: [0.75 + around(c.uv[0]) * 0.25, 1.0 - around(c.uv[1]) * 0.5], ..c });
     }
-    let (red, lids, pupil) = (picture(pictures, &format!("{name}_alb")).or_else(|| picture(pictures, "MarioCap_alb"))?, picture(eyes, "CapManHeroEyes_alb")?, picture(eyes, "CapManHeroEyesEyePupil_alb.0")?);
+    let reds: Vec<Option<Picture>> = names.iter().map(|name| picture(cap, name).or_else(|| picture(pictures, name))).collect();
+    let (lids, pupil) = (picture(eyes, "CapManHeroEyes_alb")?, picture(eyes, "CapManHeroEyesEyePupil_alb.0")?);
     const WHITE: [f32; 3] = [246.0; 3];
     for y in 0..PICTURE.1 {
         for x in 0..PICTURE.0 {
             let colour = if x < 256 {
                 // Odyssey's light is brighter than 3D Land's
-                let c = red.at((x as f32 + 0.5) / 256.0, (y as f32 + 0.5) / 256.0, 1.0);
-                [c[0] * BRIGHT, c[1] * BRIGHT, c[2] * BRIGHT]
+                let wide = 256 / cells;
+                let c = match reds.get(x / wide + y / wide * cells).and_then(Option::as_ref) {
+                    Some(red) => red.at(((x % wide) as f32 + 0.5) / wide as f32, ((y % wide) as f32 + 0.5) / wide as f32, red.size.0 as f32 / wide as f32),
+                    None => [200.0; 4],
+                };
+                [0, 1, 2].map(|k| c[k] * BRIGHT * tint[k])
             } else if y >= 128 {
                 WHITE
             } else if x < 384 {
@@ -578,10 +659,485 @@ fn cappy(cap: &[u8], eyes: &[u8], pictures: &[u8], name: &str) -> Option<Model> 
     Some(whole)
 }
 
-const BRIGHT: f32 = 1.3;
+pub(crate) const BRIGHT: f32 = 1.3;
+
+/// the side of the picture `rough` makes: a quarter of it for each part
+pub(crate) const ROUGH: usize = 256;
+
+/// the corners of what hangs on one bone each are where that one is
+fn hang(b: &[u8], name: &str, corners: &mut [Corner]) -> Option<()> {
+    let model = u64_at(b, 0x28)?;
+    let at = (0..u16_at(b, model + 0x6A)? as usize).map(|i| u64_at(b, model + 0x30).map(|at| at + 0x70 * i)).find_map(|at| {
+        let at = at?;
+        (name_at(b, at + 0x10)? == name).then_some(at)
+    })?;
+    if *b.get(at + 0x66)? > 1 {
+        return Some(());
+    }
+    let joints = skeleton(b)?;
+    let all = world(&joints, |i| (joints[i].turn, joints[i].place));
+    let (turn, from) = all.get(u16_at(b, at + 0x60)? as usize)?;
+    for corner in corners {
+        let to = apply(turn, corner.at);
+        corner.at = [0, 1, 2].map(|k| to[k] + from[k]);
+        corner.normal = apply(turn, corner.normal);
+    }
+    Some(())
+}
+
+/// a picture of a model's, that big
+pub(crate) fn paints(packed: &[u8], object: &str, name: &str, [wide, high]: [usize; 2]) -> Option<Vec<[f32; 3]>> {
+    let b = file(&unpack(packed)?, &format!("{object}.bfres"))?;
+    let from = picture(&b, name)?;
+    Some((0..wide * high).map(|i| { let c = from.at(((i % wide) as f32 + 0.5) / wide as f32, ((i / wide) as f32 + 0.5) / high as f32, from.size.0 as f32 / wide as f32); [c[0], c[1], c[2]].map(|v| (v / 255.0).clamp(0.0, 1.0)) }).collect())
+}
+
+/// flat models as pictures of so big dots, seen from the front, w/ the picture that's `which` in the file
+pub(crate) fn flat(packed: &[u8], object: &str, parts: &[String], which: usize, dot: f32) -> Option<Vec<crate::dots::Sprite>> {
+    let b = file(&unpack(packed)?, &format!("{object}.bfres"))?;
+    let find = |tag: &[u8], from: usize| b.get(from..)?.windows(4).position(|part| part == tag).map(|at| at + from);
+    let bntx = find(b"BNTX", 0)?;
+    let mut at = find(b"BRTI", bntx)?;
+    for _ in 0..which {
+        at = find(b"BRTI", at + 4)?;
+    }
+    let text = bntx + u64_at(&b, at + 0x60)?;
+    let painted = picture(&b, std::str::from_utf8(b.get(text + 2..text + 2 + u16_at(&b, text)? as usize)?).ok()?)?;
+    parts.iter().map(|part| {
+        let (mut corners, triangles) = shape(&b, part)?;
+        let reach = |corners: &[Corner], k: usize| corners.iter().map(|corner| corner.at[k]).fold([f32::MAX, f32::MIN], |[low, high], v| [low.min(v), high.max(v)]);
+        let [low, high] = reach(&corners, 0);
+        if high - low < 10.0 {
+            // built looking along x
+            corners.iter_mut().for_each(|corner| corner.at = [corner.at[2], corner.at[1], -corner.at[0]]);
+        }
+        let (x, y) = (reach(&corners, 0), reach(&corners, 1));
+        let count = |[low, high]: [f32; 2]| ((high - low) / dot).round().max(1.0) as i32;
+        let (wide, tall) = (count(x), count(y));
+        let mut dots = vec![None; (wide * tall) as usize];
+        for triangle in triangles {
+            let [a, b, c] = triangle.map(|i| &corners[i]);
+            let whole = (b.at[0] - a.at[0]) * (c.at[1] - a.at[1]) - (b.at[1] - a.at[1]) * (c.at[0] - a.at[0]);
+            if whole.abs() < 1e-3 {
+                continue;
+            }
+            for (i, to) in dots.iter_mut().enumerate() {
+                let i = i as i32;
+                let at = [x[0] + ((i % wide) as f32 + 0.5) * dot - a.at[0], y[1] - ((i / wide) as f32 + 0.5) * dot - a.at[1]];
+                let two = ((b.at[0] - a.at[0]) * at[1] - (b.at[1] - a.at[1]) * at[0]) / whole;
+                let one = (at[0] * (c.at[1] - a.at[1]) - at[1] * (c.at[0] - a.at[0])) / whole;
+                if one < -1e-3 || two < -1e-3 || one + two > 1.001 {
+                    continue;
+                }
+                let uv: [f32; 2] = std::array::from_fn(|k| a.uv[k] * (1.0 - one - two) + b.uv[k] * one + c.uv[k] * two);
+                let (w, h) = painted.size;
+                let own = painted.dots[((uv[1].rem_euclid(1.0) * h as f32) as usize).min(h - 1) * w + ((uv[0].rem_euclid(1.0) * w as f32) as usize).min(w - 1)];
+                *to = (own[3] > 127).then(|| crate::dots::packed([own[0], own[1], own[2]]));
+            }
+        }
+        Some(crate::dots::Sprite { wide, high: tall, from: [(x[0] / dot).round() as i32, (y[0] / dot).round() as i32], dots })
+    }).collect()
+}
+
+/// parts of a model w/ fewer corners, those of a cell that size are one, and up to four pictures of theirs side by side in one
+pub(crate) fn rough(packed: &[u8], object: &str, parts: &[(&str, &str)], cell: f32) -> Option<(Vec<[crate::solid::Corner; 3]>, Vec<[f32; 3]>)> {
+    let b = file(&unpack(packed)?, &format!("{object}.bfres"))?;
+    let (mut seen, mut whole) = (Vec::new(), vec![[1.0, 0.86, 0.45]; ROUGH * ROUGH]);
+    let mut pictures: Vec<&str> = Vec::new();
+    for (_, painted) in parts {
+        if !pictures.contains(painted) {
+            pictures.push(painted);
+        }
+    }
+    let spot = |i: usize| spot(pictures.len(), i);
+    for (part, painted) in parts {
+        let missing = |what: &str| log::warn!("bosses: {part}: {what}");
+        let Some((mut corners, triangles)) = shape(&b, part) else {
+            missing("no such shape");
+            return None;
+        };
+        if hang(&b, part, &mut corners).is_none() {
+            missing("no bones");
+            return None;
+        }
+        // eyes are small
+        let cell = if part.contains("ye") { cell / 3.0 } else { cell };
+        let i = pictures.iter().position(|name| name == painted)?;
+        let from = spot(i);
+        if let Some(plain) = painted.strip_prefix('#').and_then(|plain| u32::from_str_radix(plain, 16).ok()) {
+            for (x, y) in (0..from[3]).flat_map(|y| (0..from[2]).map(move |x| (x, y))) {
+                whole[(from[1] + y) * ROUGH + from[0] + x] = [16, 8, 0].map(|k| (plain >> k & 255) as f32 / 255.0);
+            }
+        } else if !painted.is_empty() {
+            let painted = picture(&b, painted)?;
+            for (x, y) in (0..from[3]).flat_map(|y| (0..from[2]).map(move |x| (x, y))) {
+                let c = painted.at((x as f32 + 0.5) / from[2] as f32, (y as f32 + 0.5) / from[3] as f32, painted.size.0 as f32 / from[2] as f32);
+                // stone keeps more of its color than cloth in the game's light
+                let grey = (c[0] + c[1] + c[2]) / 3.0;
+                whole[(from[1] + y) * ROUGH + from[0] + x] = [0, 1, 2].map(|k| ((grey + (c[k] - grey) * 1.5) / 255.0 * 0.92).clamp(0.0, 1.0));
+            }
+        }
+        let key = |corner: &Corner| corner.at.map(|v| (v / cell).round() as i32);
+        // a seam in the picture stays one: the same place, but not the same spot in it
+        let where_ = |corner: &Corner| corner.uv.map(|v| (v * 7.0).floor() as i32);
+        let mut cells: HashMap<[i32; 3], ([f32; 6], f32)> = HashMap::new();
+        let mut spots: HashMap<([i32; 3], [i32; 2]), ([f32; 2], f32)> = HashMap::new();
+        for corner in &corners {
+            let (sum, count) = cells.entry(key(corner)).or_default();
+            for (sum, v) in sum.iter_mut().zip(corner.at.iter().chain(&corner.normal)) {
+                *sum += v;
+            }
+            *count += 1.0;
+            let (sum, count) = spots.entry((key(corner), where_(corner))).or_default();
+            (sum[0], sum[1], *count) = (sum[0] + corner.uv[0], sum[1] + corner.uv[1], *count + 1.0);
+        }
+        for triangle in triangles {
+            let three = triangle.map(|i| &corners[i]);
+            let keys = three.map(key);
+            if keys[0] == keys[1] || keys[1] == keys[2] || keys[0] == keys[2] {
+                continue;
+            }
+            seen.push(three.map(|corner| {
+                let (sum, count) = &cells[&key(corner)];
+                let (uv, many) = &spots[&(key(corner), where_(corner))];
+                let of = |from: usize| [0, 1, 2].map(|k| sum[from + k] / count);
+                // from the top left there, from the bottom left on the 3DS
+                let (u, v) = ((uv[0] / many).clamp(0.004, 0.996), (uv[1] / many).clamp(0.004, 0.996));
+                crate::solid::Corner { at: of(0), up: crate::solid::unit(of(3)), uv: [(from[0] as f32 + u * from[2] as f32) / ROUGH as f32, 1.0 - (from[1] as f32 + v * from[3] as f32) / ROUGH as f32], tint: [1.0; 3] }
+            }));
+        }
+    }
+    Some((seen, whole))
+}
+
+/// somebody of Odyssey's who moves: the corners of the model as the game's copy of it has them, what each hangs on, and the
+/// animations. `parts` are shapes w/ their pictures, like for `rough`
+pub(crate) struct Puppet {
+    file: Vec<u8>,
+    joints: Vec<Joint>,
+    list: HashMap<String, usize>,
+    /// each once, in the order `solid::model_with` finds them: the bones, how much of each, where it is and looks from there
+    corners: Vec<Vec<(usize, f32, Place, Place)>>,
+    /// which of its shapes each is of
+    whose: Vec<usize>,
+    pub(crate) seen: Vec<[crate::solid::Corner; 3]>,
+    pub(crate) painted: Vec<[f32; 3]>,
+    size: f32,
+    low: f32,
+}
+
+/// how a puppet stands: every bone's turn, place and size
+pub(crate) type Stance = Vec<(Turn, Place, Place)>;
+
+impl Puppet {
+    pub(crate) fn open(packed: &[u8], object: &str, parts: &[(&str, &str)], cell: f32, size: f32) -> Option<Puppet> {
+        let file = file(&unpack(packed)?, &format!("{object}.bfres"))?;
+        let joints = skeleton(&file)?;
+        let rest = world(&joints, |i| (joints[i].turn, joints[i].place));
+        let (_, painted) = rough(packed, object, parts, cell)?;
+        let mut pictures: Vec<&str> = Vec::new();
+        for (_, picture) in parts {
+            if !pictures.contains(picture) {
+                pictures.push(picture);
+            }
+        }
+        let mut puppet = Puppet { file, joints, list: HashMap::new(), corners: Vec::new(), whose: Vec::new(), seen: Vec::new(), painted, size, low: 0.0 };
+        puppet.list = animations(&puppet.file)?;
+        let b = &puppet.file;
+        let mut known: HashMap<Vec<u32>, ()> = HashMap::new();
+        for (which, (part, picture)) in parts.iter().enumerate() {
+            let (mut corners, triangles) = shape(b, part)?;
+            let held = held(b, part, corners.len())?;
+            if held.1 {
+                // these are kept as seen from their bone
+                for (corner, holds) in corners.iter_mut().zip(&held.0) {
+                    let (turn, from) = rest.get(holds.first()?.0)?;
+                    let to = apply(turn, corner.at);
+                    corner.at = [0, 1, 2].map(|k| to[k] + from[k]);
+                    corner.normal = apply(turn, corner.normal);
+                }
+            }
+            let cell = if part.contains("ye") { cell / 3.0 } else { cell };
+            let from = spot(pictures.len(), pictures.iter().position(|name| name == picture)?);
+            // one corner for each cell, the first that's in it
+            let mut firsts: HashMap<([i32; 3], [i32; 2]), usize> = HashMap::new();
+            let mut places: HashMap<[i32; 3], usize> = HashMap::new();
+            let key = |corner: &Corner| corner.at.map(|v| (v / cell).round() as i32);
+            for (i, corner) in corners.iter().enumerate() {
+                places.entry(key(corner)).or_insert(i);
+                firsts.entry((key(corner), corner.uv.map(|v| (v * 7.0).floor() as i32))).or_insert(i);
+            }
+            for triangle in triangles {
+                let keys = triangle.map(|i| key(&corners[i]));
+                if keys[0] == keys[1] || keys[1] == keys[2] || keys[0] == keys[2] {
+                    continue;
+                }
+                let three = triangle.map(|i| {
+                    let (at, uv) = (places[&key(&corners[i])], corners[firsts[&(key(&corners[i]), corners[i].uv.map(|v| (v * 7.0).floor() as i32))]].uv);
+                    let (u, v) = (uv[0].rem_euclid(1.0).clamp(0.004, 0.996), uv[1].rem_euclid(1.0).clamp(0.004, 0.996));
+                    (at, crate::solid::Corner { at: corners[at].at.map(|v| v * size), up: crate::solid::unit(corners[at].normal), uv: [(from[0] as f32 + u * from[2] as f32) / ROUGH as f32, 1.0 - (from[1] as f32 + v * from[3] as f32) / ROUGH as f32], tint: [1.0; 3] })
+                });
+                for (at, corner) in &three {
+                    let name: Vec<u32> = corner.at.iter().chain(&corner.up).chain(&corner.uv).map(|v| v.to_bits()).collect();
+                    if known.insert(name, ()).is_none() {
+                        let own = &corners[*at];
+                        let holds = held.0[*at].iter().map(|&(joint, much)| {
+                            let (turn, from) = &rest[joint];
+                            let back = turned(turn);
+                            (joint, much, apply(&back, [0, 1, 2].map(|k| own.at[k] - from[k])), apply(&back, own.normal))
+                        });
+                        puppet.corners.push(holds.collect());
+                        puppet.whose.push(which);
+                    }
+                }
+                puppet.seen.push(three.map(|(_, corner)| corner));
+            }
+        }
+        puppet.low = puppet.seen.iter().flatten().map(|corner| corner.at[1]).fold(f32::MAX, f32::min);
+        Some(puppet)
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.corners.len()
+    }
+
+    /// how long that animation is, in Odyssey's frames (60 a second)
+    pub(crate) fn long(&self, name: &str) -> Option<f32> {
+        u32_at(&self.file, *self.list.get(name)? + 0x4C).map(|long| long as f32)
+    }
+
+    pub(crate) fn stance(&self, name: &str, time: f32) -> Option<Stance> {
+        let (at, b) = (*self.list.get(name)?, &self.file);
+        let (tracks, count) = (u64_at(b, at + 0x30)?, u16_at(b, at + 0x58)? as usize);
+        let mut own: Vec<(Turn, Place, Place)> = self.joints.iter().map(|joint| (joint.turn, joint.place, [1.0; 3])).collect();
+        for i in 0..count.min(400) {
+            let track = Track::read(b, tracks + i * 0x28)?;
+            if let Some(joint) = self.joints.iter().position(|joint| joint.name == track.name) {
+                let (turn, place) = track.at(b, time, &self.joints[joint]);
+                own[joint] = (turn, place, track.size(b, time));
+            }
+        }
+        // a bone's size is for all that hangs on it
+        let mut all: Stance = Vec::with_capacity(own.len());
+        for (joint, (turn, place, size)) in self.joints.iter().zip(own) {
+            all.push(match joint.parent {
+                Some(parent) => {
+                    let (over, from, big) = all[parent];
+                    let moved = apply(&over, [0, 1, 2].map(|k| place[k] * big[k]));
+                    (times(&over, &turn), [0, 1, 2].map(|k| from[k] + moved[k]), [0, 1, 2].map(|k| size[k] * big[k]))
+                }
+                None => (turn, place, size),
+            });
+        }
+        Some(all)
+    }
+
+    /// between two stances
+    pub(crate) fn mixed(from: &Stance, to: &Stance, part: f32) -> Stance {
+        let between = |a: Place, b: Place| -> Place { [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * part) };
+        from.iter().zip(to).map(|(a, b)| {
+            let columns: [Place; 3] = [0, 1, 2].map(|k| between([a.0[0][k], a.0[1][k], a.0[2][k]], [b.0[0][k], b.0[1][k], b.0[2][k]]));
+            let x = crate::solid::unit(columns[0]);
+            let along = crate::solid::dot(x, columns[1]);
+            let y = crate::solid::unit([0, 1, 2].map(|k| columns[1][k] - x[k] * along));
+            let z = crate::solid::cross(x, y);
+            ([0, 1, 2].map(|k| [x[k], y[k], z[k]]), between(a.1, b.1), between(a.2, b.2))
+        }).collect()
+    }
+
+    /// every corner's place and where it looks, as the game's copy keeps them (36 bytes each, picture and tint stay)
+    /// the top of what hangs on that bone, in the middle, as seen from the bone
+    pub(crate) fn top(&self, bone: &str) -> Option<Place> {
+        let which = self.joints.iter().position(|joint| joint.name == bone)?;
+        let (turn, place) = world(&self.joints, |i| (self.joints[i].turn, self.joints[i].place))[which];
+        let from = self.corners.iter().filter_map(|holds| holds.iter().find(|hold| hold.0 == which && hold.1 > 0.5)).map(|hold| {
+            let to = apply(&turn, hold.2);
+            [0, 1, 2].map(|k| to[k] + place[k])
+        });
+        let high = from.filter(|at| at[0].abs() < 8.0).max_by(|a, b| a[1].total_cmp(&b[1]))?;
+        log::debug!("smo: the top of {bone} is at {high:.0?}, it at {place:.0?}");
+        Some(apply(&turned(&turn), [0, 1, 2].map(|k| [0.0, high[1], high[2]][k] - place[k])))
+    }
+
+    /// how far from that bone something on it is while nothing moves
+    pub(crate) fn rest(&self, bone: &str, from: Place) -> Option<Place> {
+        let which = self.joints.iter().position(|joint| joint.name == bone)?;
+        Some(apply(&world(&self.joints, |i| (self.joints[i].turn, self.joints[i].place))[which].0, from))
+    }
+
+    /// where something on that bone is, that far from it
+    pub(crate) fn on(&self, stance: &Stance, bone: &str, from: Place) -> Option<Place> {
+        let (turn, place, _) = stance.get(self.joints.iter().position(|joint| joint.name == bone)?)?;
+        let to = apply(turn, from);
+        Some([0, 1, 2].map(|k| (to[k] + place[k]) * self.size))
+    }
+
+    /// the corners as it stands there, w/ some of its shapes away
+    pub(crate) fn write(&self, stance: &Stance, corners: &mut [u8], away: &[usize]) {
+        for ((holds, whose), out) in self.corners.iter().zip(&self.whose).zip(corners.chunks_exact_mut(36)) {
+            if away.contains(whose) {
+                out[..12].fill(0);
+                continue;
+            }
+            let (mut at, mut up) = ([0.0f32; 3], [0.0f32; 3]);
+            for (joint, much, from, looks) in holds {
+                let (turn, place, size) = &stance[*joint];
+                let (to, look) = (apply(turn, [0, 1, 2].map(|k| from[k] * size[k])), apply(turn, *looks));
+                for k in 0..3 {
+                    at[k] += (to[k] + place[k]) * much;
+                    up[k] += look[k] * much;
+                }
+            }
+            let up = crate::solid::unit(up);
+            for (k, v) in at.map(|v| v * self.size).into_iter().chain(up).enumerate() {
+                out[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+    }
+
+    /// how far under its own middle it goes as it stands there
+    pub(crate) fn low(&self) -> f32 {
+        self.low
+    }
+}
+
+/// what each corner of a shape hangs on and how much, and whether they're kept as seen from their one bone
+fn held(b: &[u8], name: &str, many: usize) -> Option<(Vec<Vec<(usize, f32)>>, bool)> {
+    let model = u64_at(b, 0x28)?;
+    let at = (0..u16_at(b, model + 0x6A)? as usize).map(|i| u64_at(b, model + 0x30).map(|at| at + 0x70 * i)).find_map(|at| {
+        let at = at?;
+        (name_at(b, at + 0x10)? == name).then_some(at)
+    })?;
+    let count = *b.get(at + 0x66)? as usize;
+    if count == 0 {
+        return Some((vec![vec![(u16_at(b, at + 0x60)? as usize, 1.0)]; many], true));
+    }
+    // the numbers at the corners are places in a list of bones
+    let list = u64_at(b, u64_at(b, model + 0x20)? + 0x20)?;
+    let vertices = u64_at(b, at + 0x18)?;
+    let data = u64_at(b, u64_at(b, 0x90)? + 8)?;
+    let mut places = Vec::new();
+    let mut place = data + u32_at(b, vertices + 0x50)? as usize;
+    for i in 0..*b.get(vertices + 0x55)? as usize {
+        places.push((place, u32_at(b, u64_at(b, vertices + 0x40)? + 16 * i)? as usize));
+        place = (place + u32_at(b, u64_at(b, vertices + 0x38)? + 16 * i)? as usize).next_multiple_of(8);
+    }
+    let from = u64_at(b, vertices + 0x10)?;
+    let find = |name: &str| (0..*b.get(vertices + 0x54)? as usize).map(|i| from + 16 * i).find(|&at| name_at(b, at).as_deref() == Some(name)).and_then(|at| {
+        let (start, stride) = *places.get(u16_at(b, at + 14)? as usize)?;
+        Some((u16_at(b, at + 8)?, start + u16_at(b, at + 12)? as usize, stride))
+    });
+    let wide = |format: u16| match format >> 8 { 0x02 => 1, 0x09 => 2, 0x0B => 4, _ => 0 };
+    let (bones, much) = (find("_i0")?, find("_w0"));
+    let holds: Option<Vec<Vec<(usize, f32)>>> = (0..many)
+        .map(|i| {
+            let mut all = Vec::new();
+            for k in 0..count.min(wide(bones.0)) {
+                let share = match much {
+                    Some(much) if count > 1 && k < wide(much.0) => *b.get(much.1 + much.2 * i + k)? as f32 / 255.0,
+                    _ => if k == 0 { 1.0 } else { 0.0 },
+                };
+                if share > 0.0 {
+                    all.push((u16_at(b, list + 2 * *b.get(bones.1 + bones.2 * i + k)? as usize)? as usize, share));
+                }
+            }
+            let sum: f32 = all.iter().map(|one| one.1).sum();
+            all.iter_mut().for_each(|one| one.1 /= sum);
+            (!all.is_empty()).then_some(all)
+        })
+        .collect();
+    Some((holds?, count == 1))
+}
+
+/// from where in the whole picture, and how wide and high: one has it all, w/ less than four the first has most of it
+fn spot(many: usize, i: usize) -> [usize; 4] {
+    match (many, i) {
+        (1, _) => [0, 0, ROUGH, ROUGH],
+        (2 | 3, 0) => [0, 0, ROUGH, ROUGH / 4 * 3],
+        (2 | 3, i) => [(i - 1) * ROUGH / 4, ROUGH / 4 * 3, ROUGH / 4, ROUGH / 4],
+        (_, i) => [i % 2 * ROUGH / 2, i / 2 % 2 * ROUGH / 2, ROUGH / 2, ROUGH / 2],
+    }
+}
+
+/// a land's shapes by what they're made of, their places in pictures as they are (those go on and on), w/ fewer corners where
+/// `cell` gives a size for that
+pub(crate) fn land(packed: &[u8], object: &str, cell: &dyn Fn(&str) -> Option<f32>) -> Option<Vec<(String, Vec<[crate::solid::Corner; 3]>)>> {
+    let b = file(&unpack(packed)?, &format!("{object}.bfres"))?;
+    let model = u64_at(&b, 0x28)?;
+    let names: Vec<String> = (0..u16_at(&b, model + 0x6A)? as usize).filter_map(|i| name_at(&b, u64_at(&b, model + 0x30)? + 0x70 * i + 0x10)).collect();
+    let mut out: Vec<(String, Vec<[crate::solid::Corner; 3]>)> = Vec::new();
+    for name in names {
+        let made = name.rsplit("__").next()?.to_owned();
+        let Some(cell) = cell(&made) else { continue };
+        let Some((mut corners, triangles)) = shape(&b, &name) else {
+            log::warn!("kingdoms: {object}: {name} isn't what it should be");
+            continue;
+        };
+        hang(&b, &name, &mut corners)?;
+        let key = |corner: &Corner| corner.at.map(|v| (v / cell.max(0.01)).round() as i32);
+        let mut cells: HashMap<[i32; 3], (Place, f32)> = HashMap::new();
+        if cell > 0.0 {
+            for corner in &corners {
+                let (sum, count) = cells.entry(key(corner)).or_default();
+                (*sum, *count) = ([0, 1, 2].map(|k| sum[k] + corner.at[k]), *count + 1.0);
+            }
+        }
+        let mut seen = Vec::new();
+        for triangle in triangles {
+            let three = triangle.map(|i| &corners[i]);
+            let keys = three.map(key);
+            if cell > 0.0 && (keys[0] == keys[1] || keys[1] == keys[2] || keys[0] == keys[2]) {
+                continue;
+            }
+            seen.push([0, 1, 2].map(|i| {
+                let at = cells.get(&keys[i]).map_or(three[i].at, |(sum, count)| sum.map(|v| v / count));
+                crate::solid::Corner { at, up: crate::solid::unit(three[i].normal), uv: [three[i].uv[0], 1.0 - three[i].uv[1]], tint: [1.0; 3] }
+            }));
+        }
+        match out.iter_mut().find(|(same, _)| *same == made) {
+            Some((_, all)) => all.extend(seen),
+            None => out.push((made, seen)),
+        }
+    }
+    Some(out)
+}
+
+/// what can be touched of a thing, each w/ its kind
+pub(crate) fn felt(packed: &[u8], object: &str) -> Option<Vec<([Place; 3], u16)>> {
+    let b = file(&unpack(packed)?, &format!("{object}.kcl"))?;
+    let word = |at: usize| u32_at(&b, at).map(|v| v as usize);
+    let three = |at: usize| Some([f32_at(&b, at)?, f32_at(&b, at + 4)?, f32_at(&b, at + 8)?]);
+    let (list, count) = (word(8)?, word(12)?);
+    let cross = |a: Place, b: Place| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let dot = |a: Place, b: Place| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut out = Vec::new();
+    for i in 0..count {
+        let from = word(list + 4 * i)?;
+        // where that is said from the list's place in some
+        let from = if from < b.len() { from } else { list + 4 * i };
+        let [spots, ways, prisms, tree] = [0, 1, 2, 3].map(|k| word(from + 4 * k).map(|at| at + from));
+        let (spots, ways, prisms, tree) = (spots?, ways?, prisms?, tree?);
+        for at in (prisms..tree.saturating_sub(19)).step_by(20) {
+            let number = |k: usize| u16_at(&b, at + 4 + 2 * k).map(|v| v as usize);
+            let long = f32_at(&b, at)?;
+            let first = three(spots + 12 * number(0)?)?;
+            let (up, one, two, far) = (three(ways + 12 * number(1)?)?, three(ways + 12 * number(2)?)?, three(ways + 12 * number(3)?)?, three(ways + 12 * number(4)?)?);
+            let (along_one, along_two) = (cross(one, up), cross(two, up));
+            let (a, z) = (dot(along_two, far), dot(along_one, far));
+            if a.abs() < 1e-6 || z.abs() < 1e-6 {
+                continue;
+            }
+            let on = |way: Place, by: f32| [0, 1, 2].map(|k| first[k] + way[k] * by);
+            let (second, third) = (on(along_two, long / a), on(along_one, long / z));
+            let around = cross([0, 1, 2].map(|k| second[k] - first[k]), [0, 1, 2].map(|k| third[k] - first[k]));
+            out.push((if dot(around, up) > 0.0 { [first, second, third] } else { [first, third, second] }, u16_at(&b, at + 14)?));
+        }
+    }
+    Some(out)
+}
 
 /// a picture as the 3DS wants it, 565 in tiles
-fn tiled((wide, high): (usize, usize), colour: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
+pub(crate) fn tiled((wide, high): (usize, usize), colour: impl Fn(usize, usize) -> [f32; 3]) -> Vec<u8> {
     let mut out = vec![0; wide * high * 2];
     for (x, y) in (0..high).flat_map(|y| (0..wide).map(move |x| (x, y))) {
         let [r, g, b] = colour(x, y).map(|c| c.clamp(0.0, 255.0));
@@ -659,23 +1215,28 @@ fn shape(b: &[u8], name: &str) -> Option<(Vec<Corner>, Vec<[usize; 3]>)> {
             Some((u16_at(b, at + 8)?, start + u16_at(b, at + 12)? as usize, stride))
         })
     };
-    let (place, normal, uv) = (find("_p0")?, find("_n0")?, find("_u0")?);
-    if (place.0, normal.0) != (0x1805, 0x0E02) || vertex_count > 0x4000 || count > 0x10000 {
+    // some have no place in a picture: zeros anywhere do
+    let (place, normal, uv) = (find("_p0")?, find("_n0")?, find("_u0"));
+    if ![0x1805, 0x1505].contains(&place.0) || normal.0 != 0x0E02 || vertex_count > 0x10000 || count > 0x20000 {
         return None;
     }
     let corners: Option<Vec<Corner>> = (0..vertex_count)
         .map(|i| {
             let at = place.1 + place.2 * i;
             let packed = u32_at(b, normal.1 + normal.2 * i)?;
-            let at_uv = uv.1 + uv.2 * i;
-            let uv = match uv.0 {
+            let at_uv = uv.map_or(0, |uv| uv.1 + uv.2 * i);
+            let uv = match uv.map_or(0, |uv| uv.0) {
+                0 => [0.0; 2],
+                0x1705 => [f32_at(b, at_uv)?, f32_at(b, at_uv + 4)?],
                 0x1205 => [half(u16_at(b, at_uv)?), half(u16_at(b, at_uv + 2)?)],
+                0x0901 => [*b.get(at_uv)? as f32 / 255.0, *b.get(at_uv + 1)? as f32 / 255.0],
                 0x1201 => [u16_at(b, at_uv)? as f32 / 65535.0, u16_at(b, at_uv + 2)? as f32 / 65535.0],
                 0x1202 => [u16_at(b, at_uv)? as i16 as f32 / 32767.0, u16_at(b, at_uv + 2)? as i16 as f32 / 32767.0],
                 _ => return None,
             };
             let normal = [0, 10, 20].map(|bit| ((packed >> bit << 22) as i32 >> 22) as f32 / 511.0);
-            Some(Corner { at: [f32_at(b, at)?, f32_at(b, at + 4)?, f32_at(b, at + 8)?], normal, uv })
+            let at = if place.0 == 0x1805 { [f32_at(b, at)?, f32_at(b, at + 4)?, f32_at(b, at + 8)?] } else { [half(u16_at(b, at)?), half(u16_at(b, at + 2)?), half(u16_at(b, at + 4)?)] };
+            Some(Corner { at, normal, uv })
         })
         .collect();
     let corners = corners?;
@@ -694,14 +1255,14 @@ fn half(bits: u16) -> f32 {
 }
 
 /// a picture, red green blue and how solid, from the top left
-struct Picture {
-    size: (usize, usize),
+pub(crate) struct Picture {
+    pub(crate) size: (usize, usize),
     dots: Vec<[u8; 4]>,
 }
 
 impl Picture {
     /// the colour there, taken from the middle of so many dots across
-    fn at(&self, u: f32, v: f32, over: f32) -> [f32; 4] {
+    pub(crate) fn at(&self, u: f32, v: f32, over: f32) -> [f32; 4] {
         let (w, h) = self.size;
         let mut sum = [0.0; 4];
         for (dx, dy) in [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] {
@@ -716,7 +1277,7 @@ impl Picture {
 }
 
 /// a texture (BC1 or BC3) out of the ones in a model's file, in the Switch's order of blocks
-fn picture(b: &[u8], name: &str) -> Option<Picture> {
+pub(crate) fn picture(b: &[u8], name: &str) -> Option<Picture> {
     let find = |tag: &[u8], from: usize| b.get(from..)?.windows(4).position(|part| part == tag).map(|at| at + from);
     let bntx = find(b"BNTX", 0)?;
     let mut at = find(b"BRTI", bntx)?;
@@ -730,6 +1291,16 @@ fn picture(b: &[u8], name: &str) -> Option<Picture> {
     let solid = match u32_at(b, at + 0x1C)? >> 8 {
         0x1A => false,
         0x1C => true,
+        0x0B if w > 0 && h > 0 && w <= 2048 && h <= 2048 => {
+            // plain RGBA, as the flat things have it
+            let (start, wide) = (bntx + u64_at(b, bntx + u64_at(b, at + 0x70)?)?, (w * 4).div_ceil(64));
+            let dots: Option<Vec<[u8; 4]>> = (0..w * h).map(|i| {
+                let (x, y) = (i % w * 4, i / w);
+                let from = start + (y / (8 * high) * wide * high + x / 64 * high + y / 8 % high) * 512 + (x % 64 / 32) * 256 + (y % 8 / 2) * 64 + (x % 32 / 16) * 32 + (y % 2) * 16 + x % 16;
+                b.get(from..from + 4)?.try_into().ok()
+            }).collect();
+            return Some(Picture { size: (w, h), dots: dots? });
+        }
         _ => return None,
     };
     let start = bntx + u64_at(b, bntx + u64_at(b, at + 0x70)?)?;
@@ -880,6 +1451,49 @@ fn keys(values: &[f32], near: f32, looped: bool) -> Vec<(f32, f32, f32)> {
         }
     }
     picked.into_iter().map(|i| (i as f32, values[i], slope(i))).collect()
+}
+
+/// where every joint is while nothing moves
+pub(crate) fn spots(joints: &[Joint]) -> Vec<Place> {
+    world(joints, |i| (joints[i].turn, joints[i].place)).into_iter().map(|(_, place)| place).collect()
+}
+
+/// a model's shapes, each w/ the picture its colours come from
+pub(crate) fn shapes(b: &[u8]) -> Option<Vec<(String, Option<String>)>> {
+    let model = u64_at(b, 0x28)?;
+    let (shapes, materials) = (u64_at(b, model + 0x30)?, u64_at(b, model + 0x40)?);
+    (0..u16_at(b, model + 0x6A)? as usize).map(|i| {
+        let at = shapes + 0x70 * i;
+        let material = materials + 0xB8 * u16_at(b, at + 0x5E)? as usize;
+        let list = u64_at(b, material + 0x38).filter(|&list| list != 0 && b.get(material..material + 4) == Some(b"FMAT"));
+        let picture = list.and_then(|list| (0..8).map_while(|k| u64_at(b, list + 8 * k).filter(|&at| at != 0).and_then(|_| name_at(b, list + 8 * k))).find(|name| name.contains("_alb")));
+        Some((name_at(b, at + 0x10)?, picture))
+    }).collect()
+}
+
+/// a shape as it is while nothing moves, and the bones every corner hangs on
+#[allow(clippy::type_complexity)]
+pub(crate) fn worn(b: &[u8], name: &str) -> Option<(Vec<Corner>, Vec<[usize; 3]>, Vec<Vec<(usize, f32)>>)> {
+    let (mut corners, triangles) = shape(b, name)?;
+    let (holds, own) = held(b, name, corners.len())?;
+    if own {
+        let joints = skeleton(b)?;
+        let rest = world(&joints, |i| (joints[i].turn, joints[i].place));
+        for (corner, holds) in corners.iter_mut().zip(&holds) {
+            let (turn, from) = rest.get(holds.first()?.0)?;
+            let to = apply(turn, corner.at);
+            corner.at = [0, 1, 2].map(|k| to[k] + from[k]);
+            corner.normal = apply(turn, corner.normal);
+        }
+    }
+    Some((corners, triangles, holds))
+}
+
+/// Cappy as that cap
+pub(crate) fn hat(objects: &Path, name: &str, pictures: &str, tint: [f32; 3]) -> Option<Model> {
+    let load = |name: &str| std::fs::read(objects.join(format!("{name}.szs"))).ok().and_then(|bytes| unpack(&bytes)).and_then(|bytes| file(&bytes, &format!("{name}.bfres")));
+    let cap = load(name)?;
+    cappy(&cap, &load("CapManHeroEyes")?, &load(pictures).unwrap_or(cap.clone()), name, tint)
 }
 
 #[cfg(test)]

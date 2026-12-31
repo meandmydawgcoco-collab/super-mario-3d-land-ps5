@@ -28,7 +28,7 @@ pub mod snapshot;
 use format::ColorFormat;
 pub use interpolation::Matches;
 use registers::*;
-pub use backend::{backdrop, bottom_piece, layout, place, set_backdrop, set_bottom_piece, BottomPiece, GpuScreen, Overlay, OverlayMesh, OverlayTexture, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
+pub use backend::{backdrop, bottom_piece, layout, place, set_backdrop, set_bottom_piece, set_counter, BottomPiece, GpuScreen, Overlay, OverlayMesh, OverlayTexture, OverlayVertex, PresentError, Presenter, ScreenFilter, ScreenImage, ScreenLayout, ScreenOrientation, Shown, Stereo, StereoMode, Viewport};
 pub use renderer::{DrawCall, Renderer, RendererKind, SoftwareRenderer};
 #[cfg(feature = "vulkan")]
 pub use device::SharedDevice;

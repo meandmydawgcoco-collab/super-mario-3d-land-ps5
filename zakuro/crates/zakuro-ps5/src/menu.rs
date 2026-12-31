@@ -129,6 +129,7 @@ impl Menu {
 
     /// what to draw over the game, none when there's nothing (and was nothing last frame either)
     pub fn overlay(&mut self, width: u32, height: u32) -> Option<Overlay> {
+        zakuro_gpu::set_counter(None);
         let now = self.start.elapsed().as_secs_f64();
         self.toasts.retain(|(when, _)| now - when < TOAST);
         let fps = self.fps.filter(|_| app("show_fps") == 1);

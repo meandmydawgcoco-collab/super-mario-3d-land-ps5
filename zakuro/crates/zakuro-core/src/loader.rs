@@ -64,7 +64,7 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
     log::info!("loaded {}", title.describe());
     let updated = config.update.as_ref().is_some_and(|update| attach_update(&mut title, update));
     if config.romfs_mods {
-        crate::mods::lay(&mut title, config.data_dir.as_deref(), config.moons);
+        crate::mods::lay(&mut title, config.data_dir.as_deref(), config.moons, config.enemies, config.bosses.as_deref(), [&config.lines, &config.zippers, &config.old_school].map(|path| path.as_deref()), config.kingdoms.as_deref());
     } else {
         log::info!("mods: off for this game, it plays as it shipped");
     }
@@ -72,6 +72,8 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
 
     let exheader = &title.exheader;
     let app_bytes = exheader.system_mode.application_memory();
+    // Odyssey's kingdoms are bigger than any level of the game's, and it hands out all the memory there is
+    let app_bytes = if config.kingdoms.is_some() && title.program_id() == 0x0004_0000_0005_3F00 { app_bytes.max(crate::kingdom::MEMORY) } else { app_bytes };
     let region = match exheader.memory_type {
         MemoryType::Application => memory::MemoryRegion::Application,
         MemoryType::System => memory::MemoryRegion::System,

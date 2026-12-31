@@ -800,7 +800,7 @@ impl VulkanPresenter {
             );
             // each screen's set and place in its image
             let piece = if self.arrangement == ScreenLayout::TopWithPiece { super::bottom_piece() } else { None };
-            let crop = |index: usize| {
+            let crop = |index: usize, piece: Option<super::BottomPiece>| {
                 let found = match sources[index] {
                     Source::Nothing => None,
                     Source::Own => Some((self.screens[index].descriptor, WHOLE)),
@@ -835,14 +835,23 @@ impl VulkanPresenter {
                 Vec::new()
             };
             let count = behind.len();
-            for (number, (viewport, shown)) in behind.into_iter().chain(places).enumerate() {
+            // a counter from the bottom screen over the top one
+            let counter = super::counter().and_then(|piece| {
+                let top = places.iter().find(|(_, shown)| matches!(shown, Shown::Top | Shown::Both))?.0;
+                let [x, y, width, height] = piece.to;
+                Some((super::Viewport { x: top.x + x * top.width, y: top.y + y * top.height, width: width * top.width, height: height * top.height }, piece))
+            });
+            let last = count + places.len();
+            let over = counter.map(|(viewport, _)| (viewport, Shown::Bottom));
+            for (number, (viewport, shown)) in behind.into_iter().chain(places).chain(over).enumerate() {
+                let piece = if number == last { counter.map(|(_, piece)| piece) } else { piece };
                 let blurred = number < count;
                 let index = match shown {
                     Shown::Top | Shown::Both => 0,
                     Shown::Bottom => 1,
                     Shown::Right => 2,
                 };
-                let Some((descriptor, area)) = crop(index) else { continue };
+                let Some((descriptor, area)) = crop(index, piece) else { continue };
                 let mut constants: Vec<u8> = area.iter().flat_map(|c| c.to_le_bytes()).collect();
                 let scale = match sources[index] {
                     Source::Gpu(gpu) => gpu.scale,
@@ -852,7 +861,7 @@ impl VulkanPresenter {
                 constants.extend_from_slice(&mode.to_le_bytes());
                 let (pipeline, layout, set) = if shown == Shown::Both {
                     // then how the eyes show, and the right eye's place
-                    let Some((_, right)) = crop(2) else { continue };
+                    let Some((_, right)) = crop(2, None) else { continue };
                     let stereo = if self.stereo.mode == StereoMode::Anaglyph { 1i32 } else { 2 };
                     for word in [stereo, self.stereo.swap as i32, 0] {
                         constants.extend_from_slice(&word.to_le_bytes());

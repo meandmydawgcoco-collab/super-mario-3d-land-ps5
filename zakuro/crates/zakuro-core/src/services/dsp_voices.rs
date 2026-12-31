@@ -244,6 +244,12 @@ struct Voice {
     /// so the next one waiting follows on from the next frame's first like on the console,
     /// not after a frame of silence
     ran_out_at_frame_end: bool,
+    /// plays the sound that's kept out, for nobody to hear
+    #[serde(skip)]
+    unheard: bool,
+    /// it began when it may be heard, and is
+    #[serde(skip)]
+    heard: bool,
 }
 
 impl Default for Voice {
@@ -273,6 +279,8 @@ impl Default for Voice {
             position: 0,
             frame: [[0; 2]; FRAME_SAMPLES],
             ran_out_at_frame_end: false,
+            unheard: false,
+            heard: false,
         }
     }
 }
@@ -508,7 +516,7 @@ impl Voice {
     /// adds what the voice played to the intermediate mixes, each fading from the gains it had when they just changed
     fn mix_into(&mut self, mixes: &mut [QuadFrame; 3]) {
         let ramps = std::mem::take(&mut self.ramp);
-        if !self.enabled {
+        if !self.enabled || self.unheard {
             return;
         }
         let inputs = [self.frame.map(|[left, _]| left as f32), self.frame.map(|[_, right]| right as f32)];
@@ -629,12 +637,24 @@ fn decode_adpcm(data: &[u8], count: usize, coefficients: &[i16; 16], history: &m
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Voices {
     voices: Vec<Voice>,
+    /// Mario only borrows a power-up to throw Cappy: no sound of losing one
+    #[serde(skip)]
+    pub keep_out: bool,
+}
+
+/// 3D Land's sound of a lost power-up: how many samples, and what its first bytes come to
+const LOST_LONG: u32 = 18611;
+const LOST_MARK: u32 = 0x2C4A_CDD1;
+
+fn mark(data: &[u8]) -> u32 {
+    data.iter().take(64).fold(0x811C_9DC5, |mark, &byte| (mark ^ byte as u32).wrapping_mul(0x0100_0193))
 }
 
 impl Default for Voices {
     fn default() -> Self {
         Voices {
             voices: vec![Voice::default(); VOICES],
+            keep_out: false,
         }
     }
 }
@@ -680,6 +700,16 @@ impl Voices {
             if voice.enabled {
                 voice.play_frame(memory);
             }
+            // one that began in that time stays so to its end
+            let lost = voice.playing.as_ref().is_some_and(|buffer| buffer.length == LOST_LONG && buffer.format == Format::Adpcm)
+                && voice.decoded_from.as_ref().is_some_and(|source| mark(&source.data) == LOST_MARK);
+            if lost && !voice.unheard && self.keep_out && !voice.heard {
+                // the game starts it over and over, dozens of times a second
+                log::debug!("dsp: the sound of a lost power-up came through voice {index}, kept out");
+                voice.unheard = true;
+            }
+            voice.heard = lost && !voice.unheard;
+            voice.unheard &= lost;
             voice.mix_into(&mut mixes);
             write_status(voice, memory, statuses + index as u32 * STATUS_SIZE);
         }

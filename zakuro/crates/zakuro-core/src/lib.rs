@@ -14,21 +14,46 @@ pub mod memory;
 pub mod microphone;
 pub mod mods;
 pub mod cappy;
+pub mod ahead;
 mod capture;
 pub mod freecam;
 pub mod hearts;
 pub mod medals;
 pub mod minimap;
+pub mod untimed;
 pub mod gates;
 pub mod rescue;
+pub mod rides;
 pub mod timer;
 pub mod ghost;
+pub mod guide;
 pub mod snapshot;
 pub mod shown;
+pub mod talk;
+pub mod claude;
+pub mod outfit;
+pub mod dress;
+pub mod broode;
+pub mod canyon;
+pub mod library;
+pub mod train;
+pub mod harbor;
+pub mod marble;
+pub mod hatless;
+pub mod painting;
+pub mod riddle;
+pub mod topper;
+pub mod alive;
+pub mod knuckle;
+pub mod kingdom;
+pub mod spark;
+pub mod zip;
+pub mod dots;
+pub mod crowd;
 pub mod hold;
 pub mod moons;
 mod hits;
-mod walls;
+pub mod walls;
 mod clip;
 mod ledge;
 mod swim;
@@ -39,6 +64,15 @@ pub mod poses;
 pub mod smo;
 pub mod replay;
 pub mod leftovers;
+pub mod marsh;
+pub mod newworld;
+pub mod orchard;
+pub mod reef;
+pub mod kiln;
+pub mod glacier;
+pub mod folds;
+pub mod board;
+pub mod solid;
 pub mod room;
 pub mod backstage;
 pub mod rumble;
@@ -49,6 +83,8 @@ pub mod services;
 pub mod ps5;
 pub mod state;
 pub mod switches;
+pub mod tunes;
+pub mod spyglass;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,6 +125,18 @@ pub struct Config {
     pub romfs_mods: bool,
     /// Super Mario 3D Land: Power Moons in its levels
     pub moons: bool,
+    /// and more enemies: 0 the game's own, up to 3
+    pub enemies: u8,
+    /// and new bosses, made from the player's Odyssey files in there
+    pub bosses: Option<std::path::PathBuf>,
+    /// Odyssey's power lines, from there
+    pub lines: Option<std::path::PathBuf>,
+    /// Odyssey's kingdoms as levels, from there
+    pub kingdoms: Option<std::path::PathBuf>,
+    /// and its zippers
+    pub zippers: Option<std::path::PathBuf>,
+    /// and its old-school walls
+    pub old_school: Option<std::path::PathBuf>,
     /// the title's update CIA, whose code and data it runs
     pub update: Option<std::path::PathBuf>,
     /// the title's DLC CIAs
@@ -132,6 +180,12 @@ impl Default for Config {
             texture_packs: true,
             romfs_mods: true,
             moons: false,
+            enemies: 0,
+            bosses: None,
+            lines: None,
+            kingdoms: None,
+            zippers: None,
+            old_school: None,
             update: None,
             dlc: Vec::new(),
             enhancements: std::collections::BTreeMap::new(),
@@ -198,10 +252,34 @@ pub struct System {
     pub rooms: rooms::Rooms,
     pub gates: gates::Gates,
     pub moons: moons::Moons,
+    pub wardrobe: outfit::Wardrobe,
+    pub(crate) dress: dress::Dress,
+    pub alive: alive::Alive,
+    pub knuckle: knuckle::Knuckle,
+    pub board: board::Board,
+    pub spark: spark::Spark,
+    pub zips: zip::Zips,
+    pub dots: dots::Walls,
+    pub broode: broode::Broode,
+    pub topper: topper::Topper,
+    pub riddle: riddle::Keeper,
+    pub hatless: hatless::Hatless,
+    pub canyon: canyon::Canyon,
+    pub library: library::Library,
+    pub train: train::Train,
+    pub harbor: harbor::Harbor,
+    pub marbles: marble::Marbles,
+    pub painting: painting::Painting,
     pub hold: hold::Hold,
+    pub talk: talk::Talk,
+    pub claude: claude::Claude,
     pub minimap: minimap::MiniMap,
+    pub untimed: untimed::Untimed,
+    /// cheats: hits cost nothing, w/ Odyssey's health and w/ the game's own
+    pub endless: [bool; 2],
     pub timer: timer::Timer,
     pub snapshot: snapshot::Snapshot,
+    pub guide: guide::Guide,
     /// the bubble around Mario, where it is in the picture
     bubble: Option<shown::Bubble>,
     /// 3D Land's levels at night
@@ -213,6 +291,7 @@ pub struct System {
     pub ghost: ghost::Ghost,
     /// the ghost of the best run, where it is in the picture
     spook: Option<shown::Bubble>,
+    pub spyglass: spyglass::Hints,
     pub medals: medals::Medals,
     /// the pages of teleports, leftovers and the way out when stuck
     pub backstage: backstage::Backstage,
@@ -276,6 +355,10 @@ pub struct System {
     /// instrs the interpreter ran for lack of recompiled code vs ones recompiled code ran, to see how much the lib covers
     pub interpreted_instructions: u64,
     pub recompiled_instructions: u64,
+    /// pictures without the wait, a title known to take it only
+    pub ahead: ahead::Ahead,
+    /// wanted: see ahead
+    pub quick: bool,
 }
 
 /// cycles per frame of the screens, they refresh at 268111856 / 4481136 so ~59.83 Hz not 60
@@ -304,6 +387,11 @@ pub enum StepOutcome {
 }
 
 impl System {
+    /// Mario's along a wire or a zipper: which way the camera should look
+    pub(crate) fn wired(&self) -> Option<[f32; 3]> {
+        self.spark.goes().or(self.zips.goes()).or(self.dots.goes())
+    }
+
     pub fn new(config: Config) -> System {
         let boot_clock = config.clock.unwrap_or_else(memory::config::host_clock);
         let idle = idle::IdleLoops::new(config.skip_idle_loops);
@@ -329,16 +417,40 @@ impl System {
             rooms: Default::default(),
             gates: Default::default(),
             moons: Default::default(),
+            wardrobe: Default::default(),
+            dress: Default::default(),
+            alive: Default::default(),
+            knuckle: Default::default(),
+            board: Default::default(),
+            spark: Default::default(),
+            zips: Default::default(),
+            dots: Default::default(),
+            broode: Default::default(),
+            topper: Default::default(),
+            riddle: Default::default(),
+            hatless: Default::default(),
+            canyon: Default::default(),
+            library: Default::default(),
+            train: Default::default(),
+            harbor: Default::default(),
+            marbles: Default::default(),
+            painting: Default::default(),
             hold: Default::default(),
+            talk: Default::default(),
+            claude: Default::default(),
             minimap: Default::default(),
+            untimed: Default::default(),
+            endless: [false; 2],
             timer: Default::default(),
             snapshot: Default::default(),
+            guide: Default::default(),
             bubble: None,
             night: false,
             mirror: false,
             mirror_still: (0, 99),
             ghost: Default::default(),
             spook: None,
+            spyglass: Default::default(),
             medals: Default::default(),
             backstage: Default::default(),
             rumble: Default::default(),
@@ -373,6 +485,8 @@ impl System {
             hints: None,
             interpreted_instructions: 0,
             recompiled_instructions: 0,
+            ahead: Default::default(),
+            quick: false,
         }
     }
 
@@ -409,10 +523,41 @@ impl System {
 
     /// runs one frame of emulation
     pub fn run_frame(&mut self) -> FrameOutcome {
+        // the refresh this one would be ran right after the last one
+        if std::mem::take(&mut self.ahead.rest) {
+            return FrameOutcome::Completed;
+        }
+        let begun = std::time::Instant::now();
+        let outcome = self.refresh();
+        let think = begun.elapsed();
+        // the title just thought about its next picture, and the coming refresh only waits and then draws it: right on with it,
+        // so what a button did is on the screen in the same refresh. (in between pictures need each refresh in its place)
+        if matches!(outcome, FrameOutcome::Completed) && self.ahead.on && !self.gpu.interpolates() && ahead::thought(self) {
+            // only where both fit well into one refresh, else the picture would come late every other time
+            self.ahead.thinks = think;
+            if self.ahead.both() {
+                self.ahead.rest = true;
+                let outcome = self.refresh();
+                self.ahead.took(begun.elapsed());
+                return outcome;
+            }
+            return outcome;
+        }
+        let think = std::mem::take(&mut self.ahead.thinks);
+        if !think.is_zero() {
+            self.ahead.took(think + begun.elapsed());
+        }
+        outcome
+    }
+
+    fn refresh(&mut self) -> FrameOutcome {
         // HID samples its inputs on its own, pressed or not
         let mut snapshot = std::mem::take(&mut self.snapshot);
         snapshot.frame(self);
         self.snapshot = snapshot;
+        let mut guide = std::mem::take(&mut self.guide);
+        guide.frame(self);
+        self.guide = guide;
         if odyssey::fits(self) {
             freecam::look(self);
         }
@@ -420,13 +565,72 @@ impl System {
         self.idle_interrupted(false);
         services::hid::update(self, input);
         cheats::run(self);
+        crowd::room(self);
+        let mut wardrobe = std::mem::take(&mut self.wardrobe);
+        wardrobe.frame(self);
+        self.wardrobe = wardrobe;
+        let mut dress = std::mem::take(&mut self.dress);
+        dress.frame(self, self.wardrobe.of_odyssey());
+        self.dress = dress;
         odyssey::run(self);
+        let mut alive = std::mem::take(&mut self.alive);
+        alive.frame(self);
+        self.alive = alive;
+        let mut knuckle = std::mem::take(&mut self.knuckle);
+        knuckle.frame(self);
+        self.knuckle = knuckle;
+        let mut board = std::mem::take(&mut self.board);
+        board.frame(self);
+        self.board = board;
+        let mut spark = std::mem::take(&mut self.spark);
+        spark.frame(self);
+        self.spark = spark;
+        let mut zips = std::mem::take(&mut self.zips);
+        zips.frame(self);
+        self.zips = zips;
+        let mut dots = std::mem::take(&mut self.dots);
+        dots.frame(self);
+        self.dots = dots;
+        let mut broode = std::mem::take(&mut self.broode);
+        broode.frame(self);
+        self.broode = broode;
+        let mut topper = std::mem::take(&mut self.topper);
+        topper.frame(self);
+        self.topper = topper;
+        let mut riddle = std::mem::take(&mut self.riddle);
+        riddle.frame(self);
+        self.riddle = riddle;
+        let mut hatless = std::mem::take(&mut self.hatless);
+        hatless.frame(self);
+        self.hatless = hatless;
+        let mut canyon = std::mem::take(&mut self.canyon);
+        canyon.frame(self);
+        self.canyon = canyon;
+        let mut library = std::mem::take(&mut self.library);
+        library.frame(self);
+        self.library = library;
+        let mut train = std::mem::take(&mut self.train);
+        train.frame(self);
+        self.train = train;
+        let mut harbor = std::mem::take(&mut self.harbor);
+        harbor.frame(self);
+        self.harbor = harbor;
+        let mut marbles = std::mem::take(&mut self.marbles);
+        marbles.frame(self);
+        self.marbles = marbles;
+        let mut painting = std::mem::take(&mut self.painting);
+        painting.frame(self);
+        self.painting = painting;
         let mut medals = self.medals;
         medals.frame(self);
         self.medals = medals;
         let mut minimap = std::mem::take(&mut self.minimap);
         minimap.frame(self);
         self.minimap = minimap;
+        let mut untimed = std::mem::take(&mut self.untimed);
+        untimed.frame(self);
+        self.untimed = untimed;
+        backstage::stays_big(self);
         let mut timer = std::mem::take(&mut self.timer);
         timer.frame(self);
         let mut ghost = std::mem::take(&mut self.ghost);
@@ -451,6 +655,9 @@ impl System {
             gates.frame(self, moons.total(self));
             self.gates = gates;
             self.moons = moons;
+            let mut talk = std::mem::take(&mut self.talk);
+            talk.frame(self);
+            self.talk = talk;
             hold::run(self);
         }
         freecam::run(self);
@@ -465,9 +672,19 @@ impl System {
             }
         }
         self.next_frame_boundary = self.cpu.cycles + CYCLES_PER_FRAME;
+        self.ahead.on = self.quick && odyssey::fits(self);
         self.bubble = shown::Bubble::now(self);
         self.spook = shown::Bubble::ghost(self);
+        let mut spyglass = std::mem::take(&mut self.spyglass);
+        spyglass.frame(self);
+        self.spyglass = spyglass;
         self.end_frame();
+        if !ahead::run(self) {
+            return if self.exited { FrameOutcome::Exited } else { FrameOutcome::Faulted };
+        }
+        if self.gpu.interpolates() {
+            self.pace();
+        }
         FrameOutcome::Completed
     }
 
@@ -1132,9 +1349,6 @@ impl System {
 
         // grab any buffer swap the game queued straight in GSP shared memory b4 the LCDs latch whatever's configured
         services::gsp::refresh(self);
-        if self.gpu.interpolates() {
-            self.pace();
-        }
 
         // both LCDs finish scanning out, in that order
         services::gsp::signal_interrupt(self, services::gsp::InterruptId::Pdc0);
@@ -1232,6 +1446,9 @@ impl System {
             input.buttons = swap(swap(input.buttons, PadState::LEFT, PadState::RIGHT), PadState::C_STICK_LEFT, PadState::C_STICK_RIGHT);
             (input.circle_x, input.c_stick_x) = (-input.circle_x, -input.c_stick_x);
         }
+        self.claude.input(&mut input);
+        self.talk.input(&mut input);
+        self.riddle.input(&mut input);
         self.services.hid.input = input;
     }
 
@@ -1258,7 +1475,14 @@ impl System {
             .set_framebuffer(screen, active, left, right, stride, format);
     }
 
+    /// how much of this refresh is over, 0 to 1
+    pub fn moment(&self) -> f32 {
+        1.0 - self.next_frame_boundary.saturating_sub(self.cpu.cycles) as f32 / CYCLES_PER_FRAME as f32
+    }
+
     pub fn submit_command_list(&mut self, paddr: u32, size: u32) {
+        log::trace!(target: "zakuro_core::lag", "draws {size} at {:.2}", self.moment());
+        ahead::draws(self);
         let linear_base = self.kernel.linear_base;
         let mut guest = GuestMemory {
             writes: 0,
@@ -1307,6 +1531,8 @@ impl System {
         output_dimensions: u32,
         flags: u32,
     ) {
+        log::trace!(target: "zakuro_core::lag", "copied to {output:08X} at {:.2}", self.moment());
+        ahead::copied(self, output);
         let linear_base = self.kernel.linear_base;
         let mut guest = GuestMemory {
             writes: 0,

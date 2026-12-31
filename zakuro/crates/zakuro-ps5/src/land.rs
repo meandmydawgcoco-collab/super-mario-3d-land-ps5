@@ -154,6 +154,8 @@ mod tests {
 pub struct Cheats {
     pub keep_lives: bool,
     pub stop_clock: bool,
+    /// hits cost nothing: Odyssey's health, the game's own
+    pub endless: [bool; 2],
     lives: Option<u16>,
     clock: Option<u32>,
     menu_frames: u32,
@@ -162,6 +164,7 @@ pub struct Cheats {
 impl Cheats {
     /// holds the lives and the clock, for the EUR game
     pub fn frame(&mut self, system: &mut zakuro_core::System, place: Option<Place>) {
+        system.endless = self.endless;
         let level = matches!(place, Some(Place::Level { .. }));
         if !zakuro_core::odyssey::fits(system) || !(level || place == Some(Place::Map)) {
             // films, fades and a pause keep what's held, two seconds of menus (another file maybe) don't

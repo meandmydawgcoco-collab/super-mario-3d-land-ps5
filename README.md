@@ -34,9 +34,9 @@ If a file is missing or didn't copy fully, the app says so in a PS5 notification
 - **16:9 or 21:9**: the 3D is drawn wider, not stretched. Or keep the 3DS's own shape.
 - **The screens follow the game**: levels fill the TV, with the spare item small in the corner while you have one. The
   world map's lower screen shows small beside the map, and menus show both screens. Or pick a fixed layout.
-- **A menu on the touchpad click**: cheats (game speed, infinite lives, stop the clock), display, controls, save states and the app's settings (resolution, picture
+- **A menu on the touchpad click**: cheats (game speed, infinite lives, infinite health, stop the clock), display, controls, save states and the app's settings (resolution, picture
   filter, volume, language, button layout and more).
-- **Super Mario Odyssey moves (beta)**: see below. Off until you turn them on.
+- **Super Mario Odyssey moves (beta)**: see below. Mario's moves are off until you turn them on.
 - **Teleport, Leftovers, Debug and For nerds** in the same menu: go to any level or spot, visit a room with 18 things that sit in
   the game's files but in almost none of its levels (made from your own copy), get unstuck, and read what odd things Nintendo left in the game.
 - **Swap L1/R1 and L2/R2** if you'd rather crouch with the triggers.
@@ -46,7 +46,7 @@ If a file is missing or didn't copy fully, the app says so in a PS5 notification
 > **Beta:** only this Odyssey part is in beta. It's new, so expect a rough edge here and there. With it off, the game plays exactly as it is.
 
 Click the touchpad and go to the **Odyssey (beta)** tab. You can change these any time, also in a level.
-The extras are in five lists that open and close: Moves and Cappy, Power Moons, Health, On the screen, Challenges. Each one has its own switch.
+The extras are in lists that open and close, from moves and moons to whole new worlds. Each one has its own switch.
 
 | Option | What it does |
 | --- | --- |
@@ -55,24 +55,42 @@ The extras are in five lists that open and close: Moves and Cappy, Power Moons, 
 | **Camera with bosses** | The same as everywhere, from above, or the game's own: for Boom Boom, Pom Pom and Bowser |
 | **Power Moons** | With **Real Odyssey**. Seven to nine in every level, 731 in all, shaped like the ones in your files and each with its own title. Mario or Cappy takes them. Works from the next start of the game |
 | **Buried moons** | From World 2 on, most levels have a moon under the ground. A signal gets quicker the nearer Mario is, and he looks around for it. Ground pound on the spot |
+| **Moon rumors** | With **Real Odyssey**. In the new worlds somebody always knows about a moon you haven't found yet |
 | **Moons open the gates** | Levels locked behind Star Medals also open with that many Power Moons. The world map shows how many each one needs |
 | **Odyssey health** | With **Real Odyssey**. Three hits like in Odyssey, no small Mario and no power-ups. A coin gives one back, a power-up all three. 50 levels hide a Life-Up Heart, and with it there are six. The star still makes Mario invincible |
 | **Bubble rescue** | A fall into a pit costs one heart (or the power-up), and a bubble carries Mario back to safe ground. Lava is still lava |
 | **Through Mario's eyes** | Click the left stick to look around the way Mario sees it, click again to go back |
+| **Hints** | While you look through Mario's eyes, the Star Medals and Power Moons you still need light up with how far away they are. Buried moons stay a secret |
 | **Mini map** | The level around Mario from above: its ground, coins, Star Medals, moons, enemies, pipes and flags |
+| **No timer** | No clock in the corner and no time running out |
 | **Speedrun timer** | Times every level to the flagpole and keeps your best time |
 | **Ghost of the best run** | Your fastest run through a level comes along as a ghost, from the second time on |
 | **Snapshot mode** | Down on the D-pad stops the game, and you take your picture from anywhere |
+| **Action guide** | Pause in a level and press Square: every move and how it's done |
 | **Daredevil** | One hit and it's over |
 | **Moon gravity** | Mario jumps and falls like in the Moon Kingdom |
 | **Night** | The sun is down in every level |
 | **Super speed** | With the Odyssey moves on. Mario runs almost twice as fast |
 | **No autoscrolling** | Levels that move on by themselves wait for Mario |
 | **Mirror mode** | Every level the other way round, left is right |
+| **Coins instead of lives** | Coins add up from level to level, up to 9999. Losing a try costs 10 of them and no life |
+| **Enemies** | **Regular** · **Extra** · **High** · **Extreme**: more enemies in every level, of the kinds that belong there. From the next start of the game |
+| **New bosses** | With **Real Odyssey**. Knucklotec and Madame Broode board the airships of Worlds 2, 3, 4 and 6, in fights made for Cappy. From the next start of the game |
+| **Power lines** | With **Real Odyssey**. Live wires in 15 levels: throw Cappy at the light on a pole and zip along as a spark. From the next start of the game |
+| **Zippers** | With **Real Odyssey**. Zipped-up cloths in 6 levels: throw Cappy at the tab and pull it open. From the next start of the game |
+| **Old-school walls** | With **Real Odyssey**. 9 levels hide a wall of dots to run and jump through like it's 1985. From the next start of the game |
+| **The Claude world** | With **Real Odyssey**. A new world with a page of its own: press Triangle on the world map. Eight levels, each with its own idea: the Sundial Oasis, the Lantern Marsh, the Clockwork Orchard, the Upside Reef, Kiln Town, the Glass Glacier, Origami Heights and The Drawing Board with its own boss. A Toad House there sells outfits for coins, all 51 of Odyssey's among them, each with its own hat to throw. Your save file isn't touched |
+| **Odyssey's music in the Claude world** | With **Real Odyssey**. The levels play music from your own Odyssey files instead of their own songs |
+| **Odyssey's kingdoms** | With **Real Odyssey**. World 2 on the same page: Odyssey's own places as levels, built on your machine from your own files. First stop, the Cap Kingdom, with its hat people, frogs and a boss on the tower. From the next start of the game |
+| **Riddle keeper** | With **Real Odyssey**. Somebody large sits on the Cap Kingdom's bridge. Three right answers and he lets you by |
+| **Without a hat** | With **Real Odyssey**. Throw Cappy at the hat stand on the bridge: he takes a break, and twenty seconds of hat ships come up out of the mist |
+| **The painting** | With **Real Odyssey**. A painting on the Cap Kingdom's plaza that Mario can walk into |
 | **Cappy** | Off keeps the cap on Mario's head, all the other moves stay |
 | **Homing throw** | A second throw sends Cappy after the nearest enemy. Off by default, so he flies where you aim |
-| **Captures** | With **Real Odyssey**. Throw Cappy at a Goomba, Paragoomba, Bullet Bill, Banzai Bill, Cheep Cheep, Hammer Bro, Boomerang Bro, Chain Chomp or Lava Bubble and Mario takes it over: Goombas stack, Paragoombas and bills fly, Cheep Cheeps swim, the Bros throw (throw button), the Chain Chomp dashes on its chain (throw button), the Lava Bubble swims through lava and leaps out of it (jump). Crouch lets go |
+| **Captures** | With **Real Odyssey**. Throw Cappy at a Goomba, Paragoomba, Bullet Bill, Banzai Bill, Cheep Cheep, Hammer Bro, Boomerang Bro, Chain Chomp, Lava Bubble, Koopa Troopa, Dry Bones, Spiny, Bob-omb, Thwomp, Pokey, Boo or Blooper and Mario takes it over: Goombas stack, Paragoombas and bills fly, Cheep Cheeps swim, the Bros throw (throw button), the Chain Chomp dashes on its chain (throw button), the Lava Bubble swims through lava and leaps out of it (jump). Crouch lets go |
 | **Quicker pipes** | Roll or ground pound into a pipe to go straight in |
+| **Quicker cannons** | Ground pound into a cannon to go straight in. On from the start |
+| **Quick buttons** | What Mario does shows up about a twentieth of a second sooner after a press. On from the start |
 | **Odyssey sounds** | Mario's moves, Cappy, pipes and water sound like in Odyssey. Needs `SoundData` in your files |
 | **Cappy with every power-up** | With a power-up on, Triangle throws Cappy and Square stays the power-up's own |
 | **Cappy collects** | On, he brings back the coins, Star Medals and items he flies through |
@@ -81,10 +99,25 @@ With **Real Odyssey** Mario also takes hits like in Odyssey (thrown back, withou
 
 **Real Odyssey** needs `ObjectData` (and `SoundData` for the sounds) from your own dump of Super Mario Odyssey, in
 `/data/homebrew/PPSA93190/zakuro-data/odyssey/`. From `ObjectData` it reads `Mario.szs`, `MarioCap.szs`,
-`MarioHeadTexture.szs`, `CapManHeroEyes.szs`, `PlayerAnimation.szs`, `Shine.szs` (moons), `LifeMaxUpItem.szs` (Life-Up Hearts),
-`MarioColorLuigiCap.szs` and `MarioColorLuigiHeadTexture.szs` (Luigi's Cappy). None of its files are in this repository or its releases.
+`MarioHeadTexture.szs`, `CapManHeroEyes.szs`, `PlayerAnimation.szs`, `PlayerAnimationHandL.szs`, `PlayerAnimationHandR.szs`, `Shine.szs` (moons), `LifeMaxUpItem.szs` (Life-Up Hearts),
+`MarioColorLuigiCap.szs` and `MarioColorLuigiHeadTexture.szs` (Luigi's Cappy). The simplest way is to copy both folders whole.
+For less space, these are the files the other options read:
 
-Not included: capturing other enemies, picking things up, 8-bit pipes and two-player Cappy. Controller vibration is there as a test and off by default. It isn't proven safe yet: an older test build with vibration, light bar and trigger effects once made a whole PS5 crash. Leave it off unless you want to help test, and save first.
+| Option | From `ObjectData` | From `SoundData` |
+| --- | --- | --- |
+| New bosses | `BossKnuckleBody`, `BossKnuckleL`, `Breeda`, `BreedaWanwan`, `BreedaChain`, `EnemyCapBreedaWanwan` | `BossKnuckle.aras`, `BossBreeda.aras` |
+| Power lines | `ElectricWireMover`, `ElectricWireTargetEnd` | |
+| Zippers | `Fastener`, `FastenerBaseLake`, `FastenerExGround000` | |
+| Old-school walls | `Mario2D`, `MarioColorLuigi2D`, `Kuribo2D`, `NokonokoGreen2D`, `BlockBrick2D`, `BlockQuestion2D`, `BlockEmpty2D`, `CoinDot`, `Dokan2D`, `DokanChange2D`, `LifeUpItem2D`, `Theater2DExGround000` | `stream/RsBgmM1PL...`, `stream/RsBgmM1UG...` |
+| Odyssey's music in the Claude world | | in `stream`: `StmRsBgmDesertMain`, `StmRsBgmDesertNight`, `StmRsBgmForest`, `StmRsBgmSea01`, `StmRsBgmLava`, `RsBgmSnow...`, `StmRsBgmSky01`, `RsBgmExAthletic.k...`, `RsBgmBossMofumofu...`, `RsBgmShop01.k...` |
+| Odyssey's kingdoms | all that start with `CapWorldHome`, the two of the power lines, `CapMan`, `Frog`, `Stacker`, `StackerCap`, `SphinxQuiz` | `stream/RsBgmHat...`, `NpcVoiceCap.aras` |
+| Odyssey's outfits in the Toad House | all that start with `Mario` | |
+
+None of its files are in this repository or its releases.
+
+The Claude world's own songs come with the app, in `zakuro-data/claude-music`. They were made with Suno AI.
+
+Not included: two-player Cappy. Controller vibration is there as a test and off by default. It isn't proven safe yet: an older test build with vibration, light bar and trigger effects once made a whole PS5 crash. Leave it off unless you want to help test, and save first.
 
 ## Status
 

@@ -320,6 +320,9 @@ impl Extras for Land {
             self.inset = !self.inset;
             self.menu.toast(if self.inset { "Both screens" } else { "Screens follow the game" }.to_owned());
         }
+        if self.press_dir.as_ref().is_some_and(|dir| dir.join("fight").is_file()) {
+            zakuro_core::board::Board::plays_itself(system, input);
+        }
         for &(at, held, pressed, touch, stick) in &self.press_steps {
             if self.frame >= at && self.frame < at + held {
                 input.buttons |= pressed;
@@ -399,7 +402,7 @@ impl Extras for Land {
             let place = land::place(&system.read_screen(zakuro_common::Screen::Bottom));
             self.place = Some(place);
             if self.display.smart {
-                if let Some(view) = land::decide(place, self.display.width(), self.inset, self.bottom_off).and_then(|view| self.smart.update(view)) {
+                if let Some(view) = land::decide(if system.guide.covers() { land::Place::Level { item: false } } else { place }, self.display.width(), self.inset, self.bottom_off).and_then(|view| self.smart.update(view)) {
                     self.apply_view(view);
                 }
             }
@@ -439,7 +442,7 @@ impl Extras for Land {
         } else if self.place == Some(land::Place::Map) {
             system.shown_on_map()
         } else {
-            Default::default()
+            system.shown_between()
         };
         if self.menu.open {
             self.menu.rows = self.rows(system, self.menu.tab);
@@ -566,6 +569,8 @@ impl Land {
                 Row::new("Game speed", Some(format!("{}x", self.speed)), "Everything runs faster, sound off while it does. Left and right change it."),
                 Row::new("Infinite lives", on(self.cheats.keep_lives), "Falling doesn't cost a life. Off again each time the game starts."),
                 Row::new("Stop the clock", on(self.cheats.stop_clock), "Take as long as you like in a level."),
+                Row::new("Infinite Odyssey health", on(self.cheats.endless[0]), "Hits cost Mario none of his hearts. For Odyssey's health. Off again each time the game starts."),
+                Row::new("Infinite 3D Land health", on(self.cheats.endless[1]), "Hits never make Mario small for long. For the game's own health. Off again each time the game starts."),
             ]
             .into_iter()
             .chain(Land::cheats(system).into_iter().map(|index| &system.cheats[index]).map(|cheat| {
@@ -648,8 +653,9 @@ impl Land {
             }
             menu::CHEATS if row == 1 => self.cheats.keep_lives = !self.cheats.keep_lives,
             menu::CHEATS if row == 2 => self.cheats.stop_clock = !self.cheats.stop_clock,
+            menu::CHEATS if row == 3 || row == 4 => self.cheats.endless[row - 3] = !self.cheats.endless[row - 3],
             menu::CHEATS => {
-                let Some(&index) = Land::cheats(system).get(row - 3) else { return };
+                let Some(&index) = Land::cheats(system).get(row - 5) else { return };
                 let cheat = &mut system.cheats[index];
                 cheat.enabled = !cheat.enabled;
                 let text = format!("{} {}", cheat.name, if cheat.enabled { "on" } else { "off" });
@@ -704,6 +710,10 @@ impl Land {
                     Some(Item::Camera) => self.display.free_camera = cycle(usize::from(self.display.free_camera), 3) as u8,
                     Some(Item::Bosses) => self.display.boss_camera = cycle(usize::from(self.display.boss_camera), 3) as u8,
                     Some(&Item::Group(group)) => self.display.open ^= 1 << group,
+                    Some(Item::Enemies) => {
+                        let round = cycle(usize::from(self.display.switches.enemies()), 4) as u8;
+                        self.display.switches.set_enemies(round);
+                    }
                     Some(&Item::Switch(which)) => {
                         let on = self.display.switches.at(which);
                         self.display.switches.set(which, !on);

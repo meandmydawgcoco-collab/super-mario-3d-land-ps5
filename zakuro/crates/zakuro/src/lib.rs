@@ -1101,6 +1101,12 @@ impl App {
             hardware_renderer: self.options.hardware_rasterizer.unwrap_or(settings.hardware_rasterizer),
             texture_packs: settings.texture_packs,
             moons: settings.switches.on("odyssey_moons") && settings.odyssey_moves == 2,
+            enemies: settings.switches.enemies(),
+            bosses: settings.odyssey_files.clone().filter(|_| settings.switches.on("new_bosses") && settings.odyssey_moves == 2),
+            lines: settings.odyssey_files.clone().filter(|_| settings.switches.on("power_lines") && settings.odyssey_moves == 2),
+            zippers: settings.odyssey_files.clone().filter(|_| settings.switches.on("zippers") && settings.odyssey_moves == 2),
+            old_school: settings.odyssey_files.clone().filter(|_| settings.switches.on("old_school") && settings.odyssey_moves == 2),
+            kingdoms: settings.odyssey_files.clone().filter(|_| settings.switches.on("odyssey_kingdoms") && settings.switches.on("odyssey_moons") && settings.odyssey_moves == 2),
             interpolate: settings.frame_interpolation,
             enhancements: settings
                 .enhancements
@@ -2061,8 +2067,9 @@ impl App {
                 let Spent { emulating, showing } = std::mem::take(&mut self.spent);
                 log::debug!(
                     target: "zakuro::fps",
-                    "{:.1} frames emulated and {shown:.1} shown a second, emulating took {emulating}, showing {showing}",
-                    game.fps
+                    "{:.1} frames emulated and {shown:.1} shown a second, emulating took {emulating}, showing {showing}{}",
+                    game.fps,
+                    if !game.system.ahead.on { "" } else if game.system.ahead.both() { ", buttons quickest" } else { ", buttons quick" }
                 );
             }
             if let Some(window) = &self.window {
@@ -2208,7 +2215,7 @@ impl App {
             let (top, bottom) = (game.system.read_screen(zakuro_common::Screen::Top), game.system.read_screen(zakuro_common::Screen::Bottom));
             let last = self.smart.shown.map(|view| view.name);
             let view = if zakuro_core::odyssey::fits(&game.system) {
-                land::decide(land::place(&bottom), self.active.top_shape.width(), self.inset, self.bottom_off)
+                land::decide(if game.system.guide.covers() { land::Place::Level { item: false } } else { land::place(&bottom) }, self.active.top_shape.width(), self.inset, self.bottom_off)
             } else {
                 (!smart_layout::giant_loading(&modules))
                     .then(|| smart_layout::decide(&modules, &top, &bottom, self.active.top_shape.width(), self.inset, self.bottom_off, self.active.widescreen_3d, last))
@@ -2461,6 +2468,8 @@ impl App {
                 Row::new("Game speed", Some(format!("{}x", self.speed)), "Everything runs faster, sound off while it does. Left and right change it."),
                 Row::new("Infinite lives", on(self.land_cheats.keep_lives), "Falling doesn't cost a life. Off again each time the game starts."),
                 Row::new("Stop the clock", on(self.land_cheats.stop_clock), "Take as long as you like in a level."),
+                Row::new("Infinite Odyssey health", on(self.land_cheats.endless[0]), "Hits cost Mario none of his hearts. For Odyssey's health. Off again each time the game starts."),
+                Row::new("Infinite 3D Land health", on(self.land_cheats.endless[1]), "Hits never make Mario small for long. For the game's own health. Off again each time the game starts."),
             ],
             Tab::Cheats => [
                 Row::new("Game speed", Some(format!("{}x", self.speed)), "Everything runs faster, sound off while it does. Left and right change it."),
@@ -2553,6 +2562,7 @@ impl App {
                 self.menus.toast = Some((format!("Game speed {}x", self.speed), Instant::now()));
             }
             Tab::Cheats if self.land() && row == 1 => self.land_cheats.keep_lives = !self.land_cheats.keep_lives,
+            Tab::Cheats if self.land() && (row == 3 || row == 4) => self.land_cheats.endless[row - 3] = !self.land_cheats.endless[row - 3],
             Tab::Cheats if self.land() => self.land_cheats.stop_clock = !self.land_cheats.stop_clock,
             Tab::Cheats if row == 1 => {
                 self.fast_text = !self.fast_text;
@@ -2668,6 +2678,11 @@ impl App {
                         self.settings.save();
                         return;
                     }
+                    Item::Enemies => {
+                        let round = cycle(usize::from(self.settings.switches.enemies()), 4) as u8;
+                        self.settings.switches.set_enemies(round);
+                        self.settings.keep_switches();
+                    }
                     Item::Switch(which) => {
                         let on = self.settings.switches.at(which);
                         self.settings.switches.set(which, !on);
@@ -2753,7 +2768,7 @@ impl App {
         let panel = self.panel_shown();
         let level = self.game.as_ref().filter(|_| matches!(self.land_place, Some(land::Place::Level { .. })));
         let map = self.game.as_ref().filter(|_| self.land_place == Some(land::Place::Map));
-        let shown = level.map(|game| game.system.shown()).or_else(|| map.map(|game| game.system.shown_on_map()));
+        let shown = level.map(|game| game.system.shown()).or_else(|| map.map(|game| game.system.shown_on_map())).or_else(|| self.game.as_ref().map(|game| game.system.shown_between()).filter(|shown| shown.any()));
         let shape = (self.view().map_or_else(|| self.screens(), |view| view.layout), self.shown_orientation().screen_orientation(), self.shown_top_width());
         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
         let show_fps = self.settings.show_fps;
@@ -2780,6 +2795,7 @@ impl App {
         let pad_panel = &self.pad_panel;
         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
         let mut actions = Vec::new();
+        zakuro_gpu::set_counter(None);
         let overlay = gui.frame(window, |ui| {
             if let (Some(top), Some(shown)) = (top, &shown) {
                 hud::all(ui.ctx(), top, shown, shape.0);

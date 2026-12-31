@@ -9,9 +9,8 @@ use zakuro_cpu::Bus;
 
 /// room for the hat, in the part of memory games don't get
 const ROOM: u32 = 0x10000;
-/// and for the one of the player's own Odyssey files, w/ its texture at the end
-const REAL_ROOM: u32 = 0x6_0000;
-const REAL_PICTURE: u32 = 0x2_0000;
+/// how big the picture of the one of the player's own Odyssey files is, at its end
+const REAL_PICTURE: u32 = 0x4_0000;
 const MAGIC: u32 = 0x4341_5059;
 /// what the GPU's addresses of vertices count from
 pub(crate) const VERTEX_BASE: u32 = 0x1800_0000;
@@ -93,7 +92,7 @@ fn call(system: &mut System, function: u32, actor: u32) {
 }
 
 /// the model any of the game's things has
-fn of(system: &mut System, actor: u32) -> Option<(u32, u32)> {
+pub(crate) fn of(system: &mut System, actor: u32) -> Option<(u32, u32)> {
     mapped(system, actor).then_some(())?;
     let mut at = actor + 0x28;
     for next in [0, 8, 0] {
@@ -149,6 +148,29 @@ pub(crate) fn hide(system: &mut System, actor: u32, hidden: &mut Vec<u32>) {
     }
 }
 
+/// a shadow is a thing of its own: a dark shape reaching down from what throws it
+const SHADE: u32 = 0x003D_6C48;
+
+/// the shadows of whatever is that near to a place
+pub(crate) fn shades(system: &mut System, at: [f32; 3], near: f32) -> Vec<u32> {
+    let all: Vec<u32> = crate::pipes::actors(system).into_iter().filter(|&one| system.memory.read32(one) == SHADE).collect();
+    all.into_iter().filter(|&one| crate::pipes::place(system, one).is_some_and(|own| (own[0] - at[0]).hypot(own[2] - at[2]) < near && (own[1] - at[1]).abs() < 220.0)).collect()
+}
+
+/// these out of sight
+pub(crate) fn dims(system: &mut System, shades: &[u32], hidden: &mut Vec<u32>) {
+    for (resource, parts) in shades.iter().filter_map(|&one| of(system, one)).collect::<Vec<_>>() {
+        for at in (0..system.memory.read32(resource + 0xB4).min(16)).map(|i| parts + 0x88 * i + 0x24) {
+            if mapped(system, at) && system.memory.read32(at - 0x20) == u32::from_le_bytes(*b"SOBJ") && system.memory.read8(at) == 1 {
+                system.memory.write8(at, 0);
+                if !hidden.contains(&at) {
+                    hidden.push(at);
+                }
+            }
+        }
+    }
+}
+
 /// and back
 pub(crate) fn show_again(system: &mut System, hidden: &mut Vec<u32>) {
     for at in hidden.drain(..) {
@@ -168,6 +190,11 @@ pub(crate) fn show_again(system: &mut System, hidden: &mut Vec<u32>) {
 /// the joints of the model a player wears, by name: turned and placed against the one each hangs on
 pub fn joints(system: &mut System, actor: u32) -> Option<Vec<crate::smo::Joint>> {
     let (resource, _) = model(system, actor)?;
+    joints_of(system, resource)
+}
+
+/// the joints in a model's file
+pub(crate) fn joints_of(system: &mut System, resource: u32) -> Option<Vec<crate::smo::Joint>> {
     let skeleton = (0xB0..0x100).step_by(4).find_map(|at| {
         let at = follow(system, resource + at);
         let right = at != 0 && mapped(system, at) && system.memory.read32(at + 4) == u32::from_le_bytes(*b"SOBJ") && system.memory.read32(at) & 0x0200_0000 != 0;
@@ -192,7 +219,7 @@ pub fn joints(system: &mut System, actor: u32) -> Option<Vec<crate::smo::Joint>>
 }
 
 /// the parts of the head by their materials: what's under each name, by its place in the list
-fn part(system: &mut System, resource: u32, material: &str) -> Option<(u32, u32, u32)> {
+pub(crate) fn part(system: &mut System, resource: u32, material: &str) -> Option<(u32, u32, u32)> {
     let materials = follow(system, resource + 0xC0);
     let (count, meshes) = (system.memory.read32(resource + 0xB4), follow(system, resource + 0xB8));
     for i in 0..count.min(16) {
@@ -206,6 +233,11 @@ fn part(system: &mut System, resource: u32, material: &str) -> Option<(u32, u32,
         }
     }
     None
+}
+
+/// the cap's triangles, without the head under it
+pub(crate) fn caps(system: &mut System, shape: u32) -> Option<Vec<[usize; 3]>> {
+    cap(system, shape).map(|(_, triangles)| triangles)
 }
 
 /// the cap alone, without the head under it: vertices and triangles
@@ -349,13 +381,55 @@ fn eyes(vertices: &mut Vec<Vertex>, triangles: &mut Vec<[usize; 3]>) -> Option<(
 }
 
 /// the texture's registers from a material's own commands: its kind, then border, size, wrapping, detail and address
-fn texture(system: &mut System, material: u32) -> Option<[u32; 6]> {
+pub(crate) fn texture(system: &mut System, material: u32) -> Option<[u32; 6]> {
     for at in (material..material + 0x4E0).step_by(4) {
         if system.memory.read32(at) == 0x000F_008E && system.memory.read32(at + 8) == 0x804F_0081 {
             return Some([-4i32, 4, 12, 16, 20, 24].map(|o| system.memory.read32(at.wrapping_add_signed(o))));
         }
     }
     None
+}
+
+/// the pictures of Mario's cloth, where and how long: his eyes' are flat, and what isn't his plain or small self stays
+pub(crate) fn pictures(system: &mut System, actor: u32) -> Vec<(u32, usize)> {
+    let mut found = Vec::new();
+    let Some((resource, _)) = model(system, actor) else { return found };
+    let name = follow(system, resource + 0xC);
+    if name == 0 || !["Mario", "MarioMini", "MarioBoomerang"].contains(&system.memory.read_cstring(name, 24).as_str()) {
+        return found;
+    }
+    let materials = follow(system, resource + 0xC0);
+    if !mapped(system, materials) {
+        return found;
+    }
+    for i in 0..system.memory.read32(materials + 8).min(24) {
+        let material = follow(system, materials + 0x1C + 16 * i + 12);
+        let Some([kind, _, extent, _, _, address]) = (mapped(system, material) && mapped(system, material + 0x4E0)).then(|| texture(system, material)).flatten() else { continue };
+        let (mut wide, mut high) = (extent >> 16, extent & 0xFFFF);
+        if kind & 0xF != 12 || wide != high || !(32..=256).contains(&wide) {
+            continue;
+        }
+        let mut size = 0;
+        while wide.min(high) >= 16 {
+            size += wide * high / 2;
+            (wide, high) = (wide / 2, high / 2);
+        }
+        let at = crate::outfit::seen(system, address << 3);
+        if mapped(system, at) && mapped(system, at + size - 4) && !found.contains(&(at, size as usize)) {
+            found.push((at, size as usize));
+        }
+    }
+    found
+}
+
+/// a 565 picture w/ other colors for its cloth
+fn dyed(picture: &[u8], colors: &[[f32; 3]; 2]) -> Vec<u8> {
+    let one = |pair: &[u8]| {
+        let v = u16::from_le_bytes([pair[0], pair[1]]);
+        let [r, g, b] = crate::outfit::dyed([f32::from(v >> 11) / 31.0, f32::from(v >> 5 & 63) / 63.0, f32::from(v & 31) / 31.0], colors);
+        (((r * 31.0).round() as u16) << 11 | ((g * 63.0).round() as u16) << 5 | (b * 31.0).round() as u16).to_le_bytes()
+    };
+    picture.chunks_exact(2).flat_map(one).collect()
 }
 
 /// a 565 picture w/ its reds turned into the green of Luigi's cap; white, black and the eyes stay
@@ -377,6 +451,11 @@ fn greened(picture: &[u8]) -> Vec<u8> {
 const CORNERS: u32 = 4 * (12 + 2);
 
 impl Hat {
+    /// he looks another way from the next throw on
+    pub(crate) fn changes(&mut self) {
+        self.from = 0;
+    }
+
     /// Cappy leaves: he's made if he isn't yet, takes the boomerang's place and leaves Mario's head
     pub fn put_on(&mut self, system: &mut System, actor: u32, real: Option<&crate::smo::Model>) {
         self.take_off(system);
@@ -463,6 +542,7 @@ impl Hat {
     }
 
     fn make(&mut self, system: &mut System, resource: u32, shape: u32, material: u32, list: u32, real: Option<&crate::smo::Model>) -> Option<()> {
+        let own_colours = system.wardrobe.dressed();
         let (vertices, mut triangles) = cap(system, shape)?;
         let mut vertices = vertices;
         let mut texture = texture(system, material)?;
@@ -485,7 +565,14 @@ impl Hat {
             let (low, high) = used.iter().fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v[k]), h.max(v[k])));
             (low + high) / 2.0
         });
-        let room = if real.is_some() { REAL_ROOM } else { ROOM };
+        // Odyssey's have as much as they need: triangles, corners, picture
+        let (corners, points, end, room) = if real.is_some() {
+            let points = (0x200 + triangles.len() as u32 * 6).next_multiple_of(16);
+            let end = (points + (vertices.len() * STRIDE) as u32).next_multiple_of(128);
+            (0x200, points, end, (end + REAL_PICTURE).next_multiple_of(0x1000))
+        } else {
+            (0x200u32, 0x2000u32, ROOM, ROOM)
+        };
         if !(self.room >= room && self.at != 0 && mapped(system, self.at) && system.memory.read32(self.at) == MAGIC) {
             let block = system.memory.phys.allocate_top(MemoryRegion::System, room)?;
             self.room = room;
@@ -493,8 +580,6 @@ impl Hat {
             self.at = system.kernel.linear_base + (block.addr - FCRAM_PADDR);
             system.memory.map(self.at, block.addr, room, Permission::RW, MemoryState::Continuous);
         }
-        let (corners, points) = if real.is_some() { (0x200u32, 0x5000u32) } else { (0x200, 0x2000) };
-        let end = if real.is_some() { REAL_PICTURE } else { ROOM };
         if triangles.len() * 6 > (points - corners) as usize || vertices.len() * STRIDE > (end - points) as usize {
             return None;
         }
@@ -510,11 +595,12 @@ impl Hat {
         let bytes: Vec<u8> = triangles.iter().flatten().flat_map(|&i| (i as u16).to_le_bytes()).collect();
         system.memory.write_bytes(self.at + corners, &bytes);
         if let Some(model) = real {
-            let green = green.then(|| greened(&model.texture));
-            system.memory.write_bytes(self.at + REAL_PICTURE, green.as_ref().unwrap_or(&model.texture));
+            let outfit = if own_colours { 0 } else { system.wardrobe.wearing };
+            let green = if green { Some(greened(&model.texture)) } else { (outfit > 0 && !luigi).then(|| dyed(&model.texture, &crate::outfit::OUTFITS[outfit].colors)) };
+            system.memory.write_bytes(self.at + end, green.as_ref().unwrap_or(&model.texture));
             let (wide, high) = crate::smo::PICTURE;
             // 565, repeating both ways, smooth, no smaller copies
-            texture = [3, 0, (wide as u32) << 16 | high as u32, 0x2206, 0, (self.paddr + REAL_PICTURE) >> 3];
+            texture = [3, 0, (wide as u32) << 16 | high as u32, 0x2206, 0, (self.paddr + end) >> 3];
         }
         // the hat's own commands: its texture, its vertices, then the boomerang's w/ the hat's triangles
         let gpu = self.paddr - VERTEX_BASE;

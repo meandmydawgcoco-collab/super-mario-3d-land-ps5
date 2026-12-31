@@ -16,6 +16,14 @@ pub struct Medals {
     there: bool,
 }
 
+/// one more on the game's own counter, whose hundredth is a life
+pub(crate) fn coin(system: &mut System) {
+    let coins = COINS.1.iter().try_fold(COINS.0, |at, next| crate::odyssey::pointer(system, at).map(|at| at + next)).and_then(|at| crate::odyssey::pointer(system, at));
+    if let Some((at, now)) = coins.map(|at| (at, system.memory.read32(at))).filter(|&(_, now)| now < 99) {
+        system.memory.write32(at, now + 1);
+    }
+}
+
 impl Medals {
     /// what he has in the level he's in
     pub fn count(&self) -> Option<Medals> {

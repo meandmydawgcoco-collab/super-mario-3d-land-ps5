@@ -45,10 +45,10 @@ pub const LEFTOVERS: [Leftover; 18] = [
     put("Gorori", [-3100.0, -1080.0, -6200.0], "Plain Gorori", "Levels only make these with a spawner. Placed by hand it just sleeps there."),
 ];
 
-type Text = Rc<[u8]>;
+pub(crate) type Text = Rc<[u8]>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Node {
+pub(crate) enum Node {
     Text(Text),
     List(Vec<Rc<Node>>),
     Parts(BTreeMap<Text, Rc<Node>>),
@@ -61,7 +61,7 @@ fn word(d: &[u8], at: usize) -> Option<u32> {
 }
 
 /// Nintendo's BYML, the small-endian first version
-fn read(d: &[u8]) -> Option<Node> {
+pub(crate) fn read(d: &[u8]) -> Option<Node> {
     if d.get(..4)? != b"YB\x01\x00" {
         return None;
     }
@@ -196,7 +196,7 @@ impl Writer {
     }
 }
 
-fn write(root: Node) -> Vec<u8> {
+pub(crate) fn write(root: Node) -> Vec<u8> {
     let (mut names, mut strings) = Default::default();
     collect(&root, &mut names, &mut strings);
     let mut writer = Writer { out: vec![0; 16], names: HashMap::new(), strings: HashMap::new(), done: HashMap::new() };
@@ -211,7 +211,7 @@ fn write(root: Node) -> Vec<u8> {
 }
 
 /// a list of the stage's things, by the names on the way there
-fn things<'a>(node: &'a mut Node, way: &[&str]) -> Option<&'a mut Vec<Rc<Node>>> {
+pub(crate) fn things<'a>(node: &'a mut Node, way: &[&str]) -> Option<&'a mut Vec<Rc<Node>>> {
     let Some((first, rest)) = way.split_first() else {
         return if let Node::List(list) = node { Some(list) } else { None };
     };
@@ -254,6 +254,7 @@ pub(crate) fn stage_things(archive: &[u8]) -> Option<Vec<Placed>> {
 pub(crate) struct Thing {
     pub name: &'static str,
     pub at: [f32; 3],
+    pub arg0: Option<i32>,
     pub arg1: Option<i32>,
 }
 
@@ -273,12 +274,14 @@ fn furnish(stage: &[u8], new: &[Thing]) -> Option<Vec<u8>> {
                 other => other.clone(),
             });
         }
-        for (number, leftover) in (9000..).zip(new) {
+        for (number, leftover) in (9000 + list.len() as u32..).zip(new) {
             let mut thing = like.clone();
             thing.insert(key("name"), Rc::new(Node::Text(key(leftover.name))));
             thing.insert(key("l_id"), Rc::new(Node::Plain(0xD1, number)));
-            if let Some(value) = leftover.arg1 {
-                thing.insert(key("Arg1"), Rc::new(Node::Plain(0xD1, value as u32)));
+            for (name, value) in [("Arg0", leftover.arg0), ("Arg1", leftover.arg1)] {
+                if let Some(value) = value {
+                    thing.insert(key(name), Rc::new(Node::Plain(0xD1, value as u32)));
+                }
             }
             for (axis, value) in ["pos_x", "pos_y", "pos_z"].into_iter().zip(leftover.at).chain(["dir_x", "dir_y", "dir_z"].map(|axis| (axis, 0.0))) {
                 thing.insert(key(axis), Rc::new(Node::Plain(0xD2, value.to_bits())));
@@ -426,7 +429,7 @@ pub(crate) fn make(title: &Title, mods: &Path) {
     if std::fs::read_to_string(&note).is_ok_and(|have| have.trim() == VERSION) {
         return;
     }
-    let things = LEFTOVERS.map(|one| Thing { name: one.name, at: one.at, arg1: None });
+    let things = LEFTOVERS.map(|one| Thing { name: one.name, at: one.at, arg0: None, arg1: None });
     let made = || -> Result<(), String> {
         let folder = mods.join("romfs").join("StageData");
         std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;

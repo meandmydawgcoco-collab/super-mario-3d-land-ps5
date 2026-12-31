@@ -110,19 +110,46 @@ fn decompressed(bytes: Vec<u8>, title: &Title) -> Vec<u8> {
 }
 
 /// lays the title's mods over it, logging what they changed
-pub fn lay(title: &mut Title, data_dir: Option<&Path>, moons: bool) {
+pub fn lay(title: &mut Title, data_dir: Option<&Path>, moons: bool, enemies: u8, bosses: Option<&Path>, lines: [Option<&Path>; 3], kingdoms: Option<&Path>) {
     let Some(data_dir) = data_dir else {
         return;
     };
     let dir = dir(data_dir, title.program_id());
     if title.program_id() == 0x0004_0000_0005_3F00 {
         crate::leftovers::make(title, &dir);
+        if std::env::var_os("ZAKURO_CLAUDE").is_some() {
+            crate::newworld::make(title, &dir);
+        }
     }
     let moons = Some(crate::moons::dir(data_dir)).filter(|_| moons && title.program_id() == 0x0004_0000_0005_3F00);
     if let Some(moons) = &moons {
         crate::moons::make(title, moons);
     }
-    if !dir.is_dir() && moons.is_none() {
+    let enemies = (enemies > 0 && title.program_id() == 0x0004_0000_0005_3F00).then(|| {
+        let dir = crate::crowd::dir(data_dir);
+        crate::crowd::make(title, &dir, enemies.min(3), moons.as_deref());
+        dir
+    });
+    let bosses = bosses.filter(|_| title.program_id() == 0x0004_0000_0005_3F00).and_then(|odyssey| {
+        let dir = crate::knuckle::dir(data_dir);
+        let under: Vec<&Path> = moons.as_deref().into_iter().chain(enemies.as_deref()).collect();
+        crate::knuckle::make(title, &dir, odyssey, &under).map_err(|error| log::warn!("bosses: the game's own stay, {error}")).ok().map(|()| dir)
+    });
+    let which = lines.map(|path| path.is_some());
+    let lines = lines.into_iter().flatten().next().filter(|_| title.program_id() == 0x0004_0000_0005_3F00).and_then(|odyssey| {
+        let dir = crate::spark::dir(data_dir);
+        let under: Vec<&Path> = moons.as_deref().into_iter().chain(enemies.as_deref()).chain(bosses.as_deref()).collect();
+        crate::spark::make(title, &dir, odyssey, &under, which).map_err(|error| log::warn!("lines: none, {error}")).ok().map(|()| dir)
+    });
+    let world = moons.as_ref().map(|_| data_dir.join("claude-world"));
+    if let Some(world) = &world {
+        crate::newworld::make(title, world);
+    }
+    let kingdoms = kingdoms.filter(|_| title.program_id() == 0x0004_0000_0005_3F00).and_then(|odyssey| {
+        let dir = crate::kingdom::dir(data_dir);
+        crate::kingdom::make(title, &dir, odyssey).map_err(|error| log::warn!("kingdoms: none, {error}")).ok().map(|()| dir)
+    });
+    if !dir.is_dir() && kingdoms.is_none() && moons.is_none() && enemies.is_none() && bosses.is_none() && lines.is_none() {
         return;
     }
     if let Some((_, exheader)) = exheader(title, data_dir) {
@@ -130,7 +157,11 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>, moons: bool) {
         title.exheader = exheader;
     }
     let mut dirs = vec![dir.as_path()];
-    dirs.splice(..0, moons.as_deref());
+    dirs.splice(..0, kingdoms.as_deref().into_iter().chain(world.as_deref()).chain(moons.as_deref()).chain(enemies.as_deref()).chain(bosses.as_deref()).chain(lines.as_deref()));
+    if std::env::var_os("ZAKURO_KINGDOM").is_some() {
+        // for tests: over the levels w/ moons
+        dirs.extend(kingdoms.as_deref());
+    }
     match title.lay_all(&dirs) {
         Ok(Some(changes)) => log::info!(
             "mods from {}: {} files replaced, {} added, {} patched, {} removed",

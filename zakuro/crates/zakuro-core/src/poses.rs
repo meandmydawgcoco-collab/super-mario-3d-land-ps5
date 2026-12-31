@@ -265,6 +265,9 @@ fn entry(system: &mut System, (count, pairs): (u32, u32), name: &str) -> Option<
 }
 
 /// the clip as an animation of the game's at `to`, names and all the clip leaves out from the donor
+/// the bone of 3D Land's Mario that says which shapes of his hands are to be seen
+pub(crate) const PARTS: &str = "PartsControl";
+
 fn encode(system: &mut System, donor: u32, named: u32, to: u32, clip: &Clip, body: f32) -> Option<Vec<u8>> {
     if system.memory.read32(donor) != u32::from_le_bytes(*b"CANM") {
         return None;
@@ -314,7 +317,8 @@ fn encode(system: &mut System, donor: u32, named: u32, to: u32, clip: &Clip, bod
                 10..=12 => bone.place.as_ref().or(bone.moved.as_ref().filter(|_| fixed)).map(|place| &place[word as usize - 10]),
                 _ => None,
             });
-            let by = if word >= 10 { body } else { 1.0 };
+            // (that one only says which hands he has, for a small body too)
+            let by = if word >= 10 && mine.is_some_and(|bone| bone.name != PARTS) { body } else { 1.0 };
             let from = if word >= 10 && mine.is_some_and(|bone| bone.place.is_none()) { f32::from_bits(own) } else { 0.0 };
             match keys {
                 Some(keys) if keys.len() > 1 => {

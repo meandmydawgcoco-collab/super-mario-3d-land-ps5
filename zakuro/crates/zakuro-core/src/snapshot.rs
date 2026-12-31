@@ -197,6 +197,11 @@ impl Eye {
 }
 
 /// where something is in the picture: right and up of its middle and how big one unit is there, in halves of its height
+/// is that place right of where the camera looks?
+pub(crate) fn to_the_right((from, to, up): (V, V, V), at: V) -> bool {
+    dot(sub(at, from), axes(from, to, up)[0]) > 0.0
+}
+
 pub(crate) fn place((from, to, up): (V, V, V), angle: f32, at: V) -> Option<[f32; 3]> {
     let [right, over, back] = axes(from, to, up);
     let by = sub(at, from);

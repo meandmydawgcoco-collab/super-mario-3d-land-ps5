@@ -242,11 +242,23 @@ impl System {
         // and a map that leads somewhere else knows how it was
         self.rooms = crate::rooms::Rooms::from_words(&rooms);
         self.moons.loaded();
+        self.talk.loaded();
+        self.riddle.loaded();
+        self.hatless.loaded();
+        self.canyon.loaded();
+        self.library.loaded();
+        self.train.loaded();
+        self.harbor.loaded();
+        self.marbles.loaded();
+        self.painting.loaded();
+        self.odyssey.parked = None;
+        self.claude.loaded();
         self.hold.loaded();
         self.gates.loaded();
         self.timer.loaded();
         self.ghost.loaded();
         self.snapshot.loaded();
+        self.guide.loaded();
         self.minimap.loaded(&map);
         for cheat in self.cheats.iter_mut().filter(|cheat| cheat.builtin) {
             cheat.overwrote = overwrote.remove(&cheat.name).unwrap_or_default();

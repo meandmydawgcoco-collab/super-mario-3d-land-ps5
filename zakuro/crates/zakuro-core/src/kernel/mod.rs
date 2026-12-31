@@ -52,6 +52,9 @@ pub struct Kernel {
 
     /// set when smth happened that might make another thread runnable, so the run loop calls [Kernel::schedule]
     pub reschedule_pending: bool,
+    /// the main thread stands still, ready or not (see ahead)
+    #[serde(skip)]
+    pub hold: bool,
     /// set when every thread is blocked, so the run loop can idle instead of spinning
     pub all_blocked: bool,
     /// flips while a thread starves the ones below it, giving them every other slice
@@ -85,6 +88,7 @@ impl Kernel {
             linear_base,
             shared_device_memory: false,
             reschedule_pending: false,
+            hold: false,
             all_blocked: false,
             relief: false,
             thread_objects: zakuro_common::hash::IntMap::default(),
@@ -377,15 +381,16 @@ impl Kernel {
         let best = self
             .threads
             .iter()
-            .filter(|t| t.is_runnable())
-            .map(|t| t.priority)
+            .enumerate()
+            .filter(|&(id, t)| t.is_runnable() && !(self.hold && id == 0))
+            .map(|(_, t)| t.priority)
             .min()?;
 
         // the running thread keeps the core unless smth strictly more urgent is ready
         // waking a same priority thread doesn't hand over, only waiting or yielding does
         if let Some(current) = self.current_thread {
             let thread = &self.threads[current as usize];
-            if thread.status == ThreadStatus::Running && thread.priority <= best {
+            if thread.status == ThreadStatus::Running && thread.priority <= best && !(self.hold && current == 0) {
                 return Some(current);
             }
         }
@@ -396,7 +401,7 @@ impl Kernel {
             .map(|offset| (start + offset) % count)
             .find(|&index| {
                 let t = &self.threads[index];
-                t.is_runnable() && t.priority == best
+                t.is_runnable() && t.priority == best && !(self.hold && index == 0)
             })
             .map(|index| index as ThreadId)
     }

@@ -1108,6 +1108,22 @@ fn svc_break(system: &mut System) {
         system.cpu.current_pc()
     );
     log::error!("{:?}", system.cpu);
+    if std::env::var_os("ZAKURO_BROKE").is_some() {
+        let (at, stack) = (system.cpu.regs[6], system.cpu.regs[13]);
+        let words: Vec<String> = (0..36).map(|i| format!("{:X}", system.memory.read32(at + 4 * i))).collect();
+        log::error!("r6 has {}", words.join(" "));
+        let mut calls = Vec::new();
+        for i in 0..400 {
+            let word = system.memory.read32(stack + 4 * i);
+            if word & 3 == 0 && (0x10_0004..0x3A_0000).contains(&word) {
+                let call = system.memory.read32(word - 4);
+                if call >> 24 & 0xF == 0xB || call >> 4 & 0xFF_FFFF == 0x12F_FF3 {
+                    calls.push(format!("{word:X}"));
+                }
+            }
+        }
+        log::error!("calls {}", calls.join(" "));
+    }
     log::error!("the instructions leading here were:");
     let recent = system.recent_instructions();
     for &entry in recent.iter().rev().take(24).rev() {

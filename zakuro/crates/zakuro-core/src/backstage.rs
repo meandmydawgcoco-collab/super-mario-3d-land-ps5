@@ -50,6 +50,8 @@ pub struct Backstage {
     /// the blocks w/ the lives and the clock, and frames till they're looked for again
     blocks: [u32; 2],
     wait: [u32; 2],
+    /// frames he has been small w/ the cheat on
+    small: u32,
 }
 
 impl Backstage {
@@ -357,6 +359,24 @@ pub fn act(system: &mut System, page: Page, row: usize, step: i32) -> Option<Str
     }
 }
 
+/// a cheat: hits never make him small for long, w/o Odyssey's health
+pub fn stays_big(system: &mut System) {
+    system.odyssey.endless(system.endless[0]);
+    let small = system.endless[1] && fits(system) && !system.odyssey.wants_hearts() && !system.odyssey.borrows() && player(system).is_some_and(|(block, ..)| system.memory.read32(block + FIGURE) == 1);
+    system.backstage.small = if small { system.backstage.small + 1 } else { 0 };
+    // once the hit is over: the game has him blink that long anyway
+    if system.backstage.small < 50 {
+        return;
+    }
+    system.backstage.small = 0;
+    let Some((block, _, animation)) = player(system) else { return };
+    let Some(clothes) = pointer(system, animation - 0x38 + 8) else { return };
+    system.memory.write32(block + FIGURE, 0);
+    if let Err(error) = system.call_guest(DRESS, &[clothes, block + FIGURE], 9_000_000) {
+        log::warn!("backstage: he stays small, {error:?}");
+    }
+}
+
 fn go(system: &mut System, stage: &str, scenario: u32, name: &str) -> String {
     match rooms::lead(system, stage, scenario) {
         Ok(()) => format!("Enter any level: it leads to {name}"),
@@ -379,6 +399,9 @@ pub fn run(system: &mut System, on_map: bool) {
         return;
     }
     rooms::run(system, on_map);
+    let mut claude = std::mem::take(&mut system.claude);
+    claude.frame(system, on_map);
+    system.claude = claude;
     let Some((speed, ground, _)) = player(system) else {
         system.backstage.forget();
         return;

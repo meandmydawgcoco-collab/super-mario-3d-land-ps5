@@ -25,6 +25,8 @@ const NEXT: u32 = 0x0042_4A1C;
 pub struct Hits {
     /// how many there were so far, unknown at first
     count: Option<u32>,
+    /// something of ours hit him
+    pub ours: bool,
 }
 
 impl Hits {
@@ -58,6 +60,7 @@ impl Hits {
         }
         let count = system.memory.read32(page + COUNT);
         let hurt = self.count.replace(count).is_some_and(|before| before != count);
+        let hurt = std::mem::take(&mut self.ours) && !safe(system, player) || hurt;
         if hurt {
             log::debug!("odyssey: hurt, from {:06X}", system.memory.read32(page + COUNT + 4));
         }
@@ -89,6 +92,12 @@ pub fn spare(system: &mut System, player: u32, steps: u32) {
             log::warn!("odyssey: {error}");
         }
     }
+}
+
+/// nothing can hurt him right now, like the game asks it (32E3B0): one of three marks, or the count after a hit
+fn safe(system: &mut System, player: u32) -> bool {
+    let Some(keeper) = pointer(system, player + OBJECT).and_then(|object| pointer(system, object + 8)) else { return false };
+    (4..7).any(|mark| system.memory.read8(keeper + mark) != 0) || system.memory.read32(keeper + 8) != 0
 }
 
 /// he dies, like the game does it

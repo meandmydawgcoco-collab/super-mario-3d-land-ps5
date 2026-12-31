@@ -176,8 +176,8 @@ uint64_t zakuro_ps5_game_code_id(void) { return from_file.magic == GAME_CODE_GIV
 
 /* ---- the log, beside the game ---- */
 
-/* each line goes straight to storage (fsync), so it outlives a crash; to the app folder, and to the
- * homebrew folder by its full path and /download0 too, in case the app folder can't be written */
+/* each line goes straight to storage (fsync), so it outlives a crash; to the app folder, or to
+ * the next of these when that can't be written */
 static const char *const log_paths[] = {
     APP "/zakuro-ps5-log.txt",
     "/data/homebrew/" ZAKURO_PS5_TITLE_ID "/zakuro-ps5-log.txt",
@@ -185,19 +185,21 @@ static const char *const log_paths[] = {
     "/data/zakuro-ps5-" ZAKURO_PS5_TITLE_ID "-log.txt",
 };
 
-static void log_to(const char *path, const char *message, int flags)
+static int log_to(const char *path, const char *message, int flags)
 {
     int fd = open(path, O_WRONLY | O_CREAT | flags, 0666);
-    if (fd < 0) return;
-    (void)write(fd, message, strlen(message));
+    if (fd < 0) return 0;
+    int written = write(fd, message, strlen(message)) >= 0;
     (void)write(fd, "\n", 1);
     (void)fsync(fd);
     close(fd);
+    return written;
 }
 
 void zakuro_ps5_log(const char *message)
 {
-    for (size_t i = 0; i < sizeof log_paths / sizeof log_paths[0]; ++i) log_to(log_paths[i], message, O_APPEND);
+    for (size_t i = 0; i < sizeof log_paths / sizeof log_paths[0]; ++i)
+        if (log_to(log_paths[i], message, O_APPEND)) return;
 }
 
 /* the step to stop after, from zakuro-step.txt in the app folder: 1 the log only, 2 the emulator started,

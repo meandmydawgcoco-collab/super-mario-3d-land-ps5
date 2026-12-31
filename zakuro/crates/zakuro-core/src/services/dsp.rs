@@ -80,7 +80,7 @@ pub struct DspState {
     /// data waiting to be read out of each pipe
     pipes: [Vec<u8>; PIPE_COUNT],
     /// the 24 voices the audio firmware plays
-    voices: super::dsp_voices::Voices,
+    pub(crate) voices: super::dsp_voices::Voices,
     mixer: super::dsp_mixer::Mixer,
     /// what came out of the speakers since the frontend last took it
     #[serde(skip)]

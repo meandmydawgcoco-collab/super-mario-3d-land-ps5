@@ -54,6 +54,7 @@ pub struct Rescue {
     spots: Vec<V>,
     stood: u32,
     fly: Option<Flight>,
+    pub rides: crate::rides::Rides,
 }
 
 /// what he does in this step
@@ -89,6 +90,10 @@ impl Rescue {
         (seen > 0.0).then_some(Bubble { at: [at[0], at[1] + MIDDLE, at[2]], size, seen })
     }
 
+    pub fn walls(&mut self) -> &mut Walls {
+        &mut self.walls
+    }
+
     /// before he's in the air
     pub fn know(&mut self, system: &mut System, collider: u32) {
         self.walls.know(system, collider);
@@ -120,9 +125,22 @@ impl Rescue {
         Rescue::kills(system, page, [at[0], at[1] - BELOW, at[2]])
     }
 
-    /// or is there lava under him?
-    pub fn lost(&mut self, system: &mut System, page: u32, collider: u32, at: V) -> bool {
-        Rescue::deadly(system, page, at) || self.walls.around(system, collider, [at[0], at[1] - 80.0, at[2]], 200.0).lava([at[0], at[1] + 40.0, at[2]], [0.0, -40.0 - BELOW, 0.0])
+    /// or does he fall into lava, that fast? Not only over it: from one platform to the next he jumps close above it
+    pub fn lost(&mut self, system: &mut System, page: u32, collider: u32, at: V, falls: f32) -> bool {
+        let soon = soon(falls);
+        let lava = self.walls.around(system, collider, [at[0], at[1] - 80.0, at[2]], 200.0).lava([at[0], at[1] + 40.0, at[2]], [0.0, -40.0 - BELOW, 0.0]);
+        // the game's own deadly places often begin right under the lava
+        if lava {
+            return self.walls.around(system, collider, [at[0], at[1] - 80.0, at[2]], 200.0).lava([at[0], at[1] + 40.0, at[2]], [0.0, -40.0 - soon, 0.0]);
+        }
+        Rescue::deadly(system, page, at)
+    }
+
+    /// how high up the lava is that he falls into in the next step, if he does
+    pub fn lava(&mut self, system: &mut System, collider: u32, at: V, falls: f32) -> Option<f32> {
+        let (up, down) = (60.0, falls + 60.0);
+        let near = self.walls.around(system, collider, [at[0], at[1] + (up - down) / 2.0, at[2]], (up + down) / 2.0 + 60.0).to_lava([at[0], at[1] + up, at[2]], [0.0, -up - down, 0.0])?;
+        Some(at[1] + up - (up + down) * near)
     }
 
     fn kills(system: &mut System, page: u32, at: V) -> bool {
@@ -173,6 +191,26 @@ impl Rescue {
         true
     }
 
+    /// the place he's taken to may fall into the lava meanwhile, as the blocks of a bridge do: then it's another one
+    pub fn looks(&mut self, system: &mut System, page: u32, collider: u32) {
+        let Some(fly) = self.fly.filter(|fly| fly.burst.is_none() && fly.steps % 3 == 0) else { return };
+        let ground = [fly.to[0], fly.to[1] - OVER, fly.to[2]];
+        let there = self.walls.around(system, collider, ground, 200.0).hit([ground[0], ground[1] + 60.0, ground[2]], [0.0, -90.0, 0.0]);
+        if there.is_some_and(|(_, front)| front[1] > 0.7) {
+            return;
+        }
+        log::debug!("rescue: {ground:.0?} is gone");
+        self.spots.retain(|&spot| far(spot, ground) > APART);
+        if self.catch(system, page, collider, fly.at()) {
+            // the bubble is around him already
+            if let Some(next) = &mut self.fly {
+                next.steps = fly.steps.min(CLOSES);
+            }
+        } else {
+            self.fly = Some(fly);
+        }
+    }
+
     pub fn step(&mut self, grounded: bool) -> Now {
         let Some(fly) = &mut self.fly else { return Now::Nothing };
         if let Some(burst) = &mut fly.burst {
@@ -194,6 +232,7 @@ impl Rescue {
     /// another level, or it isn't wanted
     pub fn forget(&mut self) {
         (self.spots, self.fly, self.stood) = (Vec::new(), None, 0);
+        self.rides.forget();
     }
 }
 
@@ -212,6 +251,11 @@ impl Flight {
             self.from[2] + (self.to[2] - self.from[2]) * across,
         ]
     }
+}
+
+/// how far down the next steps take him, at that speed
+fn soon(falls: f32) -> f32 {
+    (falls * 1.6 + 12.0).clamp(20.0, BELOW)
 }
 
 fn far(a: V, b: V) -> f32 {
@@ -242,6 +286,13 @@ mod tests {
         rescue.step(false);
         assert_eq!(rescue.step(true), Now::Done);
         assert!(!rescue.flies());
+    }
+
+    #[test]
+    fn a_hop_over_lava_is_none() {
+        // at the end of a plain jump he falls at 30 or so: 80 over the lava is fine, 40 isn't
+        assert!(soon(30.0) < 80.0 && soon(30.0) > 40.0);
+        assert!(soon(300.0) <= BELOW);
     }
 
     /// a place counts after he stood there a while, and close ones only once

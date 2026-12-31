@@ -358,7 +358,10 @@ pub fn apply_framebuffer_updates(system: &mut System) {
         let right = virtual_to_physical(system, right);
         let stride = system.memory.read32(entry + 0x0C);
         let format = system.memory.read32(entry + 0x10);
-        system.set_framebuffer(screen, index, left, right, stride, format);
+        log::trace!(target: "zakuro_core::lag", "screen {screen} shows {left:08X}");
+        if crate::ahead::shows(system, screen, index, left, right, stride, format) {
+            system.set_framebuffer(screen, index, left, right, stride, format);
+        }
 
         // real GSP clears the flag once it picked the update up,
         // so a title polling it to know its last frame got consumed keeps moving instead of thinking GSP is stuck
